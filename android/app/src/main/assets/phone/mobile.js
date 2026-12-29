@@ -51,6 +51,7 @@
     port.onmessage = event => {
       const response = JSON.parse(event.data)
       if (response.type === 'storage') { window.phoneSettings.locationUpdate?.(response); return }
+      if (response.type === 'closeFiles') { document.querySelector('.file-panel div.close-button')?.click(); return }
       if (response.type === 'directory') { window.phoneSettings.directory?.(response); return }
       if (response.type === 'transfer') { window.phoneSettings.transfer?.(response); return }
       if (response.type === 'openSettings') { window.phoneSettings.open(); return }

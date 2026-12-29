@@ -21,7 +21,7 @@ async function run() {
   assert.equal(fs.readFileSync('_work/variant','utf8').trim(),'main')
   const browser = await chromium.launch({ channel:'chrome',headless:true })
   const errors = []
-  let logins = 0, authenticated = false, viewer = false
+  let logins = 0, authenticated = false, viewer = false, readings = 0
   const access = randomUUID()
   try {
     const session = await browser.newContext({ viewport:{width:384,height:777}, hasTouch:true,
@@ -41,6 +41,13 @@ async function run() {
         const current = await (await fetch(origin+'/v1/users/current')).json()
         current.data.role = 'user'
         return route.fulfill({json:current})
+      }
+      if (rel === 'v1/sys/utilization') {
+        const now = (await (await fetch(origin+'/v1/sys/utilization')).json())
+        readings++
+        now.data.net = [{name:'eth0',default:true,time:1000+readings*3,
+          bytesRecv:readings*3*1048576,bytesSent:readings*3*262144}]
+        return route.fulfill({json:now})
       }
       if (rel === 'v1/users/login' && request.method()==='POST') {
         logins++
@@ -130,7 +137,13 @@ async function run() {
       await page.waitForSelector('.phone-arrange')
       assert.equal(logins,1)
       assert(authenticated)
-      await page.waitForTimeout(1400)
+      const network = page.locator('.card-net, .tiles .tile').filter({hasText:/1\s*MB\/s/}).first()
+      await network.waitFor({timeout:20000})
+      assert(readings >= 2)
+      const speed = await network.innerText()
+      assert.match(speed,/1\s*MB\/s/)
+      assert.match(speed,/256\s*KB\/s/)
+      console.log('Admin without live socket receives measured RX and TX rates')
       await snapshot('home')
       await page.tap('[data-phone-tab=appstore]')
       await page.waitForSelector('._store-app')

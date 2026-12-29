@@ -100,6 +100,25 @@ final class Devices {
         return sub.isEmpty() ? drive.label() : drive.label() + " / " + sub;
     }
 
+    private static long[] space(File directory) {
+        android.os.StatFs stats = new android.os.StatFs(directory.getAbsolutePath());
+        return new long[]{stats.getAvailableBytes(), stats.getTotalBytes()};
+    }
+
+    long[] space(Drive drive) {
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && drive.volume().getDirectory() != null) {
+                return space(drive.volume().getDirectory());
+            }
+            for (File app : host.getExternalFilesDirs(null)) {
+                if (app == null) continue;
+                StorageVolume volume = host.getSystemService(StorageManager.class).getStorageVolume(app);
+                if (drive.volume().equals(volume)) return space(app);
+            }
+        } catch (RuntimeException unavailable) { /* No invented size. */ }
+        return new long[2];
+    }
+
     void select(Drive drive) {
         Intent intent = Build.VERSION.SDK_INT >= 29 ? drive.volume().createOpenDocumentTreeIntent()
                 : new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);

@@ -64,6 +64,7 @@ module.exports = async function checkSettings(page,snap) {
   await card.getByText('Update herunterladen').waitFor()
   await page.evaluate(()=>window.updateState('ready'))
   await card.getByText('Jetzt installieren').tap()
+  await page.waitForFunction(()=>window.testUpdateAction?.type==='installUpdate')
   assert.deepEqual(await page.evaluate(()=>window.testUpdateAction),{type:'installUpdate'})
   await page.evaluate(()=>window.updateState('error','Prüfsumme ungültig'))
   await card.getByText('Prüfsumme ungültig').waitFor()

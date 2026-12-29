@@ -22,7 +22,7 @@ final class DeviceDisk implements Transfer.Volume {
 
     @Override public String id() { return key; }
 
-    private File resolve(String path) throws IOException {
+    File resolve(String path) throws IOException {
         if (Transfer.path(path).equals("/")) return root;
         File entry = new File(root, path.substring(1));
         if (!entry.equals(entry.getCanonicalFile()) || Files.isSymbolicLink(entry.toPath()))
@@ -68,6 +68,15 @@ final class DeviceDisk implements Transfer.Volume {
         } finally {
             Files.deleteIfExists(temporary.toPath());
         }
+    }
+
+    void rename(Transfer.Item expected, String name) throws IOException {
+        if ("/".equals(expected.path())) throw new IOException();
+        File file = resolve(expected.path());
+        if (!expected.equals(item(file,expected.path()))) throw new IOException();
+        File target = resolve(Transfer.child(Transfer.parent(expected.path()),name));
+        if (target.exists()) throw new Transfer.Failure("Der Zielname ist bereits belegt.");
+        Files.move(file.toPath(),target.toPath());
     }
 
     @Override public void remove(Transfer.Item expected) throws IOException {

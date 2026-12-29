@@ -39,7 +39,7 @@ import java.util.concurrent.Executors;
 /** The clipboard and all local path selection live here, outside the WebView.
  * A request from a dashboard can open a chooser or a confirmation, never read
  * the phone or approve its own upload. A clipboard belongs to exactly one tab. */
-final class StorageDesk implements StorageView.Commands {
+final class StorageDesk {
     private final Activity host;
     private final FrameLayout root;
     private final Devices devices;
@@ -47,7 +47,7 @@ final class StorageDesk implements StorageView.Commands {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final BroadcastReceiver mounts = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
+        public void onReceive(Context context, Intent intent) {
             if (closed) return;
             changed.run();
             if (screen != null && job == null && active) refreshDrives();
@@ -60,6 +60,8 @@ final class StorageDesk implements StorageView.Commands {
     private Transfer.Volume place;
     private String current = "/", server;
     private int revision;
+    private Runnable afterUnlock;
+    private java.util.Map<String,Transfer.Item> listed = Collections.emptyMap();
     private boolean closed, active, light, fullAccess;
     private AlertDialog popup;
     private LinearLayout progressBar;
@@ -107,6 +109,7 @@ final class StorageDesk implements StorageView.Commands {
         }
         changed.run();
         if (screen != null && job == null) refreshDrives();
+        if (afterUnlock != null) { Runnable next = afterUnlock; afterUnlock = null; next.run(); }
         if (pendingMessage != null) {
             String message = pendingMessage;
             pendingMessage = null;
@@ -156,7 +159,7 @@ final class StorageDesk implements StorageView.Commands {
                                 request.optBoolean("moving"),owner);
                     } else if (clip != null && clip.remote()) clip = null;
                     light = request.optBoolean("light");
-                    screen = new StorageView(host,this,light);
+                    screen = new StorageView(host,this,light,request.optString("lang","de_de"));
                     root.addView(screen,new FrameLayout.LayoutParams(-1,-1));
                     disk(chosen.id());
                     break;
@@ -188,7 +191,7 @@ final class StorageDesk implements StorageView.Commands {
         Toast.makeText(host,message,Toast.LENGTH_LONG).show();
     }
 
-    @Override public void disk(String id) {
+    public void disk(String id) {
         if (!active || job != null || screen == null) return;
         Devices.Drive next = devices.get(id);
         if (next == null) { toast("Speicher nicht verfügbar."); return; }
@@ -197,45 +200,49 @@ final class StorageDesk implements StorageView.Commands {
         reload();
     }
 
-    @Override public void open(String path) {
+    public void open(String path) {
         if (job != null || screen == null) return;
         current = path;
         reload();
     }
 
-    @Override public void reload() {
+    public void reload() {
         if (screen == null || !active || job != null || drive == null) return;
         int checked = ++revision;
         Devices.Drive selected = drive;
         String path = current;
-        screen.location(devices.list(),drive.id(),devices.rootLabel(drive) + (path.equals("/") ? "" : path));
-        screen.status("Ordner öffnen …");
+        screen.location(devices,drive,path,checked);
+        listed = Collections.emptyMap();
         place = null;
         worker.execute(() -> {
             try {
                 Transfer.Volume disk = devices.disk(selected);
                 List<Transfer.Item> contents = disk == null ? Collections.emptyList() : disk.children(path);
-                if (disk != null) contents.sort((a,b) -> a.folder() == b.folder() ?
-                        String.CASE_INSENSITIVE_ORDER.compare(a.name(),b.name()) : (a.folder() ? -1 : 1));
+                java.util.Map<String,Transfer.Item> index = Transfer.index(contents);
+                long[] space = devices.space(selected);
                 ui.post(() -> {
                     if (screen == null || revision != checked || closed) return;
                     place = disk;
-                    if (disk == null) screen.accessPrompt();
-                    else screen.render(contents,clip==null?0:clip.paths().size(),clip!=null && clip.moving());
+                    listed = index;
+                    screen.render(disk,contents,clip==null?0:clip.paths().size(),clip!=null && clip.moving(),space,null);
                 });
             } catch (IOException | RuntimeException e) {
                 ui.post(() -> {
                     if (screen == null || revision != checked || closed) return;
-                    screen.status("Dieser Ordner ist nicht zugänglich. Prüfe den Speicherzugriff oder gehe zurück.");
+                    screen.render(null,Collections.emptyList(),0,false,new long[2],"Dieser Ordner ist nicht zugänglich. Prüfe den Speicherzugriff oder gehe zurück.");
                 });
             }
         });
     }
 
-    @Override public void nas() {
+    public void nas() {
         if (screen == null || job != null) return;
         ++revision;
         root.removeView(screen);
+        screen.dispose();
+        picker = null;
+        afterUnlock = null;
+        listed = Collections.emptyMap();
         screen = null;
         place = null;
         drive = null;
@@ -245,13 +252,11 @@ final class StorageDesk implements StorageView.Commands {
         ui.post(() -> { if (!closed && active) changed.run(); });
     }
 
-    @Override public void back() {
-        if (screen == null || job != null || screen.clearSelection()) return;
-        if (!current.equals("/")) open(Transfer.parent(current));
-        else nas();
+    public void back() {
+        if (screen != null && job == null) screen.back();
     }
 
-    @Override public void choose(boolean full) {
+    public void choose(boolean full) {
         if (!active || drive == null || job != null) return;
         try {
             if (full) devices.grantFull();
@@ -259,7 +264,7 @@ final class StorageDesk implements StorageView.Commands {
         } catch (RuntimeException e) { toast("Android konnte die Speicherfreigabe nicht öffnen."); }
     }
 
-    @Override public void access() {
+    public void access() {
         if (!active || drive == null || job != null || popup != null) return;
         AlertDialog.Builder info = new AlertDialog.Builder(host).setTitle("Speicherzugriff")
                 .setNegativeButton("Schließen",null);
@@ -287,6 +292,7 @@ final class StorageDesk implements StorageView.Commands {
     }
 
     boolean result(int request, int code, Intent data) {
+        if (request == PICK_LOCAL) { picked(code,data); return true; }
         if (request != Devices.CHOOSE) return false;
         if (code == Activity.RESULT_OK && data != null && drive != null) {
             try {
@@ -311,43 +317,210 @@ final class StorageDesk implements StorageView.Commands {
         dialog.show();
     }
 
-    @Override public void folder() {
-        if (!active || place == null || job != null) return;
+    // Only the isolated, asset-only browser has this port. Never route a
+    // storage command from the network-facing page into local().
+    void local(StorageView sender, JSONObject command) throws JSONException, IOException {
+        if (closed || !active || sender != screen || job != null || popup != null || drive == null) return;
+        String action = command.getString("action");
+        if (!"nas".equals(action) && !"close".equals(action) && command.getInt("revision") != revision) return;
+        switch (action) {
+            case "nas": nas(); return;
+            case "close":
+                nas();
+                if (port != null) port.postMessage(new WebMessage("{\"type\":\"closeFiles\"}"));
+                return;
+            case "disk": disk(command.getString("id")); return;
+            case "open": open(Transfer.path(command.getString("path"))); return;
+            case "up": if (current.equals("/")) nas(); else open(Transfer.parent(current)); return;
+            case "reload": reload(); return;
+            case "access": access(); return;
+            case "choose": choose(false); return;
+            case "full": choose(true); return;
+            case "clear": clear(); return;
+        }
+        if (place == null) return;
+        Transfer.Volume disk = place;
+        Devices.Drive selected = drive;
+        String base = current;
+        if ("view".equals(action) || "directory".equals(action)) {
+            String path = action.equals("view") ? Transfer.path(command.getString("path")) : current;
+            int request = revision;
+            worker.execute(() -> {
+                try {
+                    Intent open = LocalFiles.open(host,disk,path,"directory".equals(action));
+                    ui.post(() -> {
+                        if (screen != sender || revision != request || !active) return;
+                        try { host.startActivity(open); }
+                        catch (RuntimeException e) { toast("Auf diesem Gerät ist keine passende App verfügbar."); }
+                    });
+                } catch (IOException | RuntimeException e) { ui.post(() -> toast("Öffnen nicht möglich.")); }
+            });
+            return;
+        }
+        switch (action) {
+            case "folder": case "newFile":
+                nameDialog(action,null); return;
+            case "paste": paste(); return;
+            case "importFiles": case "importTree":
+                pick(action,List.of()); return;
+        }
+        List<Transfer.Item> selection = new ArrayList<>();
+        List<String> paths = new ArrayList<>();
+        JSONArray entries = command.optJSONArray("paths");
+        if (entries == null) entries = new JSONArray().put(command.getString("path"));
+        for (int i=0; i<entries.length(); i++) {
+            String path = Transfer.path(entries.getString(i));
+            Transfer.Item item = listed.get(path);
+            if (item == null || !Transfer.parent(path).equals(current)) throw new IOException();
+            selection.add(item);
+            paths.add(path);
+        }
+        if (selection.isEmpty()) return;
+        Transfer.Item first = selection.get(0);
+        switch (action) {
+            case "rename": nameDialog(action,first); break;
+            case "move": case "copy": copy(paths,"move".equals(action)); break;
+            case "export": pick(action,paths); break;
+            case "checksum":
+                int request = revision;
+                toast("Prüfsumme wird berechnet …");
+                worker.execute(() -> {
+                    try {
+                        String sum = disk.digest(first.path(),first.bytes(),new java.util.concurrent.atomic.AtomicBoolean());
+                        ui.post(() -> {
+                            if (request != revision || sender != screen || !active) return;
+                            show(new AlertDialog.Builder(host).setTitle("SHA-256").setMessage(sum)
+                                .setPositiveButton("Schließen",null).setNeutralButton("Kopieren",(d,w) ->
+                                host.getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+                                android.content.ClipData.newPlainText("SHA-256",sum))));
+                        });
+                    } catch (IOException | RuntimeException e) { ui.post(() -> toast("Prüfsumme nicht verfügbar.")); }
+                });
+                break;
+            case "remove":
+                int ticket = revision;
+                String label = selection.size()==1 ? "„"+displayPath(first.name())+"“" : selection.size()+" Elemente";
+                show(new AlertDialog.Builder(host).setTitle("Endgültig löschen?")
+                        .setMessage(displayPath(devices.rootLabel(selected)+base)+"\n\n"+label+
+                            " einschließlich aller enthaltenen Dateien und Unterordner löschen? Dies kann nicht rückgängig gemacht werden.")
+                        .setNegativeButton("Abbrechen",null).setPositiveButton("Löschen",(d,w) -> {
+                            if (revision == ticket && disk == place && active) {
+                                clearLocalClip(disk);
+                                mutate(() -> LocalFiles.remove(disk,selection));
+                            }
+                        }));
+                break;
+        }
+    }
+
+    private void clearLocalClip(Transfer.Volume volume) {
+        if (clip != null && !clip.remote() && volume.id().equals(clip.origin().id())) {
+            clip = null;
+            signal(false,false);
+        }
+    }
+
+    private interface Edit { void run() throws IOException; }
+
+    private void mutate(Edit action) {
+        int request = ++revision;
+        place = null;
+        worker.execute(() -> {
+            try { action.run(); }
+            catch (IOException | RuntimeException error) {
+                String reason = error instanceof Transfer.Failure ? error.getMessage() :
+                        "Die Änderung konnte nicht vollständig ausgeführt werden. Prüfe den Speicherzugriff.";
+                ui.post(() -> toast(reason));
+            } finally { ui.post(() -> { if (!closed && revision == request) reload(); }); }
+        });
+    }
+
+    private void nameDialog(String action, Transfer.Item old) {
+        boolean folder = "folder".equals(action);
         EditText name = new EditText(host);
         name.setSingleLine(true);
-        name.setHint("Ordnername");
+        name.setHint(folder ? "Ordnername" : "Name");
         name.setSaveEnabled(false);
-        show(new AlertDialog.Builder(host).setTitle("Neuer Ordner").setView(name)
-                .setNegativeButton("Abbrechen",null).setPositiveButton("Erstellen",(d,w) -> {
+        if (old != null) { name.setText(old.name()); name.selectAll(); }
+        Transfer.Volume disk = place;
+        String base = current;
+        int ticket = revision;
+        show(new AlertDialog.Builder(host).setTitle(old != null ? "Umbenennen" : folder ? "Neuer Ordner" : "Neue Datei")
+                .setView(name).setNegativeButton("Abbrechen",null)
+                .setPositiveButton(old != null ? "Umbenennen" : "Erstellen",(d,w) -> {
                     String part = name.getText().toString().trim();
                     if (!Endpoint.filePart(part)) { toast("Bitte wähle einen gültigen Namen."); return; }
-                    Transfer.Volume disk = place;
-                    String base = current;
-                    if (disk == null || !active) return;
-                    worker.execute(() -> {
-                        try {
-                            disk.folder(Transfer.child(base,part));
-                            ui.post(this::reload);
-                        } catch (IOException | RuntimeException e) {
-                            ui.post(() -> toast("Ordner konnte nicht angelegt werden. Prüfe Namen und Speicherzugriff."));
-                        }
+                    if (ticket != revision || disk != place || !active) return;
+                    if (old != null) clearLocalClip(disk);
+                    mutate(() -> {
+                        String path = Transfer.child(base,part);
+                        if (old != null) {
+                            if (disk instanceof DeviceDisk direct) direct.rename(old,part);
+                            else if (disk instanceof TreeDisk tree) tree.rename(old,part);
+                            else throw new IOException();
+                        } else if (folder) disk.folder(path);
+                        else disk.put(path,new java.io.ByteArrayInputStream(new byte[0]),0);
                     });
                 }));
     }
 
-    @Override public void copy(List<String> selection, boolean move) {
+    private static final int PICK_LOCAL = 8036;
+    private record Pick(String action, Transfer.Volume disk, String folder, String driveKey, List<String> paths) {}
+    private Pick picker;
+
+    private void pick(String action, List<String> paths) {
+        if (picker != null) return;
+        Intent intent;
+        if ("importFiles".equals(action)) {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        } else intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        picker = new Pick(action,place,current,Devices.key(drive),paths);
+        try { host.startActivityForResult(intent,PICK_LOCAL); }
+        catch (RuntimeException e) { picker = null; toast("Dateiauswahl ist nicht verfügbar."); }
+    }
+
+    private void picked(int code, Intent data) {
+        Pick chosen = picker;
+        picker = null;
+        if (chosen == null || screen == null || data == null || code != Activity.RESULT_OK) return;
+        worker.execute(() -> {
+            try {
+                LocalFiles.Picked content = LocalFiles.pick(host,chosen.action(),data);
+                ui.post(() -> {
+                    if (closed || screen == null || drive == null || !chosen.driveKey().equals(Devices.key(drive))
+                            || !current.equals(chosen.folder()) || fullAccess != Devices.full()) return;
+                    boolean exporting = "export".equals(chosen.action());
+                    Clip selection = exporting ? new Clip(chosen.disk(),drive.label(),chosen.paths(),false,false)
+                            : new Clip(content.volume(),content.title(),content.paths(),false,false);
+                    Transfer.Volume target = exporting ? content.volume() : chosen.disk();
+                    String dest = exporting ? "/" : chosen.folder();
+                    String label = exporting ? content.title() : devices.rootLabel(drive)+dest;
+                    Runnable ask = () -> {
+                        if (screen == null || !active || closed || job != null || popup != null) return;
+                        clip = selection;
+                        signal(true,false);
+                        confirm(target,dest,label);
+                    };
+                    if (active) ask.run(); else afterUnlock = ask;
+                });
+            } catch (IOException | RuntimeException e) { ui.post(() -> toast("Die Auswahl ist nicht zugänglich.")); }
+        });
+    }
+
+    public void copy(List<String> selection, boolean move) {
         if (!active || place == null || selection.isEmpty() || job != null) return;
         clip = new Clip(place,drive.label(),selection,move,false);
         signal(true,false);
         reload();
     }
 
-    @Override public void paste() {
+    public void paste() {
         if (!active || place == null || clip == null || job != null) return;
         confirm(place,current,devices.rootLabel(drive) + (current.equals("/") ? "" : current));
     }
 
-    @Override public void clear() {
+    public void clear() {
         if (job != null) return;
         boolean remote = clip != null && clip.remote();
         clip = null;
@@ -462,6 +635,7 @@ final class StorageDesk implements StorageView.Commands {
     void close() {
         closed = true;
         pause();
+        if (screen != null) { root.removeView(screen); screen.dispose(); screen = null; }
         host.unregisterReceiver(mounts);
         ui.removeCallbacksAndMessages(null);
         Transfer run = job;

@@ -10,7 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -25,7 +25,7 @@ final class TreeDisk implements Transfer.Volume {
     private final ContentResolver resolver;
     private final String key;
     private final Uri tree;
-    private final Map<String,Uri> paths = new HashMap<>();
+    private final Map<String,Uri> paths = new ConcurrentHashMap<>();
 
     TreeDisk(String key, ContentResolver resolver, Uri tree) {
         this.key = key;
@@ -36,7 +36,7 @@ final class TreeDisk implements Transfer.Volume {
 
     @Override public String id() { return key; }
 
-    private Uri locate(String path) throws IOException {
+    Uri locate(String path) throws IOException {
         Transfer.path(path);
         if (!paths.containsKey(path)) children(Transfer.parent(path));
         Uri found = paths.get(path);
@@ -113,6 +113,18 @@ final class TreeDisk implements Transfer.Volume {
         } finally {
             if (!renamed) DocumentsContract.deleteDocument(resolver,tmp);
         }
+    }
+
+    void rename(Transfer.Item expected, String name) throws IOException {
+        String old = expected.path();
+        if (old.equals("/")) throw new IOException();
+        String target = Transfer.child(Transfer.parent(old),name);
+        free(target);
+        if (!expected.equals(Transfer.index(children(Transfer.parent(old))).get(old))) throw new IOException();
+        Uri result = DocumentsContract.renameDocument(resolver,locate(old),name);
+        paths.clear();
+        paths.put("/", DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)));
+        remember(result,target);
     }
 
     @Override public void remove(Transfer.Item item) throws IOException {

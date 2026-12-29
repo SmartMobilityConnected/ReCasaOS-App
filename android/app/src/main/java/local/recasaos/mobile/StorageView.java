@@ -1,309 +1,197 @@
 package local.recasaos.mobile;
 
-import static local.recasaos.mobile.NativeUi.*;
-
 import android.app.Activity;
-import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
-import android.text.TextUtils;
-import android.text.format.Formatter;
-import android.view.Gravity;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.Button;
-import android.widget.CheckBox;
+import android.os.Environment;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
-import android.widget.ImageButton;
-import android.widget.ImageView;
-import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Locale;
 
-/** Native storage browser above the Files panel. The remote site never
- * receives the names or contents of other documents in the phone. */
-@android.annotation.SuppressLint("ViewConstructor") // Built in Java with its activity and navigation callbacks only.
-final class StorageView extends LinearLayout {
-    interface Commands {
-        void back();
-        void nas();
-        void disk(String id);
-        void choose(boolean full);
-        void access();
-        void folder();
-        void open(String path);
-        void copy(List<String> selection, boolean move);
-        void paste();
-        void clear();
-        void reload();
+/** The original Vue FilePanel on a separate, offline origin. Only this panel
+ * gets a device port. No directory entries are passed to the NAS page. */
+@android.annotation.SuppressLint("ViewConstructor")
+final class StorageView extends FrameLayout {
+    private static final String ORIGIN = "https://android-files.invalid/";
+    static boolean localPage(String url) {
+        // Vue's hash history normalizes the packaged root to /#/ during startup.
+        return ORIGIN.equals(url) || (ORIGIN + "#/").equals(url);
     }
-    private final Activity host;
-    private final Commands actions;
-    private final int ink, muted, card, surface, accent;
-    private final FrameLayout body;
-    private final LinearLayout bar, bottom, tabs;
-    private final TextView path, summary;
-    private final ImageButton add;
-    private final ListView list;
-    private final Button all;
-    private final Set<String> selected = new LinkedHashSet<>();
-    private final List<Transfer.Item> content = new ArrayList<>();
-    private final Files adapter = new Files();
-    private int waiting;
-    private boolean moving, listing;
 
-    StorageView(Activity host, Commands commands, boolean light) {
+    private final WebView view;
+    private final StorageDesk desk;
+    private WebMessagePort port;
+    private JSONObject listing;
+    private boolean ready, disposed;
+    private volatile Thumbnails images;
+    private record Thumbnails(int revision, Transfer.Volume volume, List<Transfer.Item> entries) {}
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    StorageView(Activity host, StorageDesk actions, boolean light, String lang) {
         super(host);
-        this.host = host;
-        actions = commands;
-        ink = light ? Color.rgb(32,34,41) : TEXT;
-        muted = light ? Color.rgb(92,101,121) : MUTED;
-        card = light ? Color.rgb(239,241,245) : CARD;
-        surface = light ? Color.WHITE : SURFACE;
-        accent = light ? Color.rgb(16,91,209) : Color.rgb(98,163,255);
-        setBackgroundColor(surface);
-        setOrientation(VERTICAL);
-        setClickable(true);
-        bar = line();
-        pad(bar,5,3);
-        bar.addView(icon(R.drawable.nav_back,"Zurück",actions::back));
-        bar.addView(label(host,"Dateien",19,ink,true),new LayoutParams(0,-2,1));
-        add = icon(R.drawable.phone_new_folder,"Neuer Ordner",actions::folder);
-        bar.addView(add);
-        bar.addView(icon(R.drawable.nav_reload,"Aktualisieren",actions::reload));
-        bar.addView(icon(R.drawable.nav_close,"Zurück zum NAS",actions::nas));
-        addView(bar,new LayoutParams(-1,-2));
-
-        HorizontalScrollView volumes = new HorizontalScrollView(host);
-        volumes.setHorizontalScrollBarEnabled(false);
-        volumes.setFillViewport(true);
-        pad(volumes,10,3);
-        tabs = line();
-        tabs.setBackground(background(host,card,15));
-        pad(tabs,3,3);
-        volumes.addView(tabs,new FrameLayout.LayoutParams(-1,-2));
-        addView(volumes,new LayoutParams(-1,-2));
-
-        path = label(host,"",14,muted,false);
-        path.setSingleLine(true);
-        path.setEllipsize(TextUtils.TruncateAt.START);
-        path.setOnClickListener(v -> actions.access());
-        pad(path,16,10);
-        addView(path,new LayoutParams(-1,-2));
-
-        LinearLayout tools = line();
-        pad(tools,14,2);
-        summary = label(host,"",13,muted,false);
-        tools.addView(summary,new LayoutParams(0,-2,1));
-        all = chip("Alle",false,() -> {
-            if (selected.size() == content.size()) selected.clear();
-            else for (Transfer.Item item : content) selected.add(item.path());
-            update();
+        desk = actions;
+        setBackgroundColor(light ? 0xfffafafa : NativeUi.SURFACE);
+        view = new WebView(host);
+        view.setBackgroundColor(0);
+        view.getSettings().setJavaScriptEnabled(true);
+        view.getSettings().setDomStorageEnabled(true);
+        view.getSettings().setAllowFileAccess(false);
+        view.getSettings().setAllowContentAccess(false);
+        view.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
+        view.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest request) {
+                return true;
+            }
+            @androidx.annotation.WorkerThread
+            @Override public WebResourceResponse shouldInterceptRequest(WebView w, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (!url.startsWith(ORIGIN) || !"GET".equals(request.getMethod())) return missing();
+                if (url.startsWith(ORIGIN + "thumb/")) return thumbnail(request.getUrl());
+                WebResourceResponse result = Packaged.intercept(host.getAssets(), ORIGIN, request, true, false);
+                if (result == null || result.getStatusCode() != 200) return missing();
+                if (request.isForMainFrame()) {
+                    if (!ORIGIN.equals(url)) return missing();
+                    result.getResponseHeaders().put("Content-Security-Policy",
+                        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                        + "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; "
+                        + "form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+                }
+                return result;
+            }
+            @Override public void onPageFinished(WebView w, String url) {
+                if (disposed || !localPage(url) || !localPage(w.getUrl()) || port != null) return;
+                WebMessagePort[] pair = w.createWebMessageChannel();
+                port = pair[0];
+                port.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                    @Override public void onMessage(WebMessagePort sender, WebMessage message) {
+                        if (disposed || sender != port || !localPage(w.getUrl())) return;
+                        try {
+                            JSONObject request = new JSONObject(message.getData());
+                            switch (request.getString("action")) {
+                                case "init": send(new JSONObject().put("type","init").put("light",light).put("lang",lang)); break;
+                                case "ready": ready = true; send(listing); break;
+                                default: if (ready) desk.local(StorageView.this, request);
+                            }
+                        } catch (JSONException | IOException | RuntimeException e) {
+                            Toast.makeText(host,"Die Dateiauswahl ist nicht mehr verfügbar.",Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+                w.postWebMessage(new WebMessage("local-volumes", new WebMessagePort[]{pair[1]}),Uri.parse(ORIGIN));
+            }
+            @Override public boolean onRenderProcessGone(WebView w, RenderProcessGoneDetail detail) {
+                if (!disposed) post(() -> { if (!disposed) desk.nas(); });
+                return true;
+            }
         });
-        tools.addView(all);
-        Button access = chip("Zugriff",false,actions::access);
-        tools.addView(access);
-        addView(tools,new LayoutParams(-1,-2));
-        body = new FrameLayout(host);
-        addView(body,new LayoutParams(-1,0,1));
-        list = new ListView(host);
-        list.setDivider(null);
-        list.setClipToPadding(false);
-        pad(list,8,2);
-        list.setAdapter(adapter);
-        list.setOnItemClickListener((parent,view,index,id) -> {
-            Transfer.Item item = content.get(index);
-            if (selected.isEmpty() && item.folder()) actions.open(item.path());
-            else toggle(item.path());
-        });
-        list.setOnItemLongClickListener((parent,view,index,id) -> { toggle(content.get(index).path()); return true; });
-        bottom = line();
-        bottom.setBackgroundColor(card);
-        pad(bottom,10,8);
-        addView(bottom,new LayoutParams(-1,-2));
+        addView(view,new FrameLayout.LayoutParams(-1,-1));
+        view.loadUrl(ORIGIN);
     }
 
-    private LinearLayout line() {
-        LinearLayout row = new LinearLayout(host);
-        row.setOrientation(HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        return row;
+    private static WebResourceResponse missing() {
+        return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",
+                java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
     }
 
-    private void pad(View view, int x, int y) { view.setPadding(dp(host,x),dp(host,y),dp(host,x),dp(host,y)); }
-
-    private ImageButton icon(int drawable, String title, Runnable command) {
-        ImageButton button = new ImageButton(host);
-        button.setContentDescription(title);
-        button.setImageResource(drawable);
-        button.setColorFilter(ink);
-        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        button.setBackground(background(host,surface,22));
-        pad(button,11,11);
-        button.setOnClickListener(v -> command.run());
-        button.setLayoutParams(new LayoutParams(dp(host,46),dp(host,46)));
-        return button;
+    // Image requests use transient indexes, never content URIs or filenames.
+    @androidx.annotation.WorkerThread
+    private WebResourceResponse thumbnail(Uri uri) {
+        Thumbnails set = images;
+        try {
+            List<String> key = uri.getPathSegments();
+            if (set == null || key.size()!=3 || Integer.parseInt(key.get(1))!=set.revision()) return missing();
+            Transfer.Item item = set.entries().get(Integer.parseInt(key.get(2)));
+            if (!preview(item)) return missing();
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            try (InputStream input = set.volume().read(item.path())) { BitmapFactory.decodeStream(input,null,options); }
+            if (options.outWidth < 1 || options.outHeight < 1) return missing();
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 384) options.inSampleSize *= 2;
+            options.inJustDecodeBounds = false;
+            try (InputStream input = set.volume().read(item.path())) {
+                Bitmap scaled = BitmapFactory.decodeStream(input,null,options);
+                if (scaled == null) return missing();
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                try { scaled.compress(Bitmap.CompressFormat.JPEG,85,output); } finally { scaled.recycle(); }
+                return new WebResourceResponse("image/jpeg",null,200,"OK",
+                        java.util.Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(output.toByteArray()));
+            }
+        } catch (IOException | RuntimeException bad) { return missing(); }
     }
 
-    private Button chip(String text, boolean current, Runnable action) {
-        Button b = button(host,text,current ? BLUE : Color.TRANSPARENT,action);
-        b.setBackground(background(host,current ? BLUE : Color.TRANSPARENT,12));
-        b.setTextColor(current ? Color.WHITE : ink);
-        b.setTextSize(13);
-        b.setMinimumHeight(dp(host,40));
-        b.setMinHeight(dp(host,40));
-        pad(b,8,4);
-        return b;
+    private static boolean preview(Transfer.Item item) {
+        return !item.folder() && item.name().toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|png|webp|gif|bmp|heic)");
     }
 
-    void location(List<Devices.Drive> drives, String active, String folder) {
-        path.setText(folder);
-        tabs.removeAllViews();
-        tabs.addView(chip("NAS",false,actions::nas),new LayoutParams(-2,-2,1));
-        for (Devices.Drive drive : drives) {
-            boolean current = drive.id().equals(active);
-            Button button = chip(drive.label(), current, () -> actions.disk(drive.id()));
-            button.setSelected(current);
-            button.setSingleLine(true);
-            tabs.addView(button,new LayoutParams(-2,-2,1));
-        }
+    void location(Devices drives, Devices.Drive drive, String path, int revision) {
+        images = null;
+        try {
+            listing = new JSONObject().put("type","listing").put("revision",revision).put("loading",true)
+                    .put("drives",drives.message()).put("id",drive.id()).put("driveKey",Devices.key(drive))
+                    .put("root",drives.rootLabel(drive)).put("path",path)
+                    .put("readOnly",Environment.MEDIA_MOUNTED_READ_ONLY.equals(drive.volume().getState()))
+                    .put("full", Build.VERSION.SDK_INT >= 30);
+            if (ready) send(listing);
+        } catch (JSONException impossible) { throw new AssertionError(impossible); }
     }
 
-    void accessPrompt() {
-        screen(false);
-        ScrollView scroll = new ScrollView(host);
-        LinearLayout panel = new LinearLayout(host);
-        panel.setOrientation(VERTICAL);
-        pad(panel,22,18);
-        scroll.addView(panel);
-        stack(panel,label(host,"Speicher freigeben",20,ink,true),0);
-        stack(panel,label(host,"Wähle einen Ordner zum Kopieren und Verschieben. Die App zeigt nur freigegebene Inhalte an.",15,muted,false),10);
-        stack(panel,button(host,"Ordner auswählen",BLUE,() -> actions.choose(false)),20);
-        if (Build.VERSION.SDK_INT >= 30) {
-            stack(panel,label(host,"Du kannst der App in Android auch Zugriff auf alle gemeinsamen Dateien von Handyspeicher und SD-Karte gewähren.",14,muted,false),20);
-            Button settings = button(host,"Gesamten Speicher freigeben",card,() -> actions.choose(true));
-            settings.setTextColor(ink);
-            stack(panel,settings,12);
-        }
-        body.addView(scroll);
+    void render(Transfer.Volume volume, List<Transfer.Item> files, int count, boolean moving, long[] space, String error) {
+        try {
+            JSONArray rows = new JSONArray();
+            int revision = listing.getInt("revision");
+            for (Transfer.Item file : files) {
+                JSONObject row = new JSONObject().put("name",file.name()).put("path",file.path())
+                        .put("is_dir",file.folder()).put("size",Math.max(0,file.bytes()));
+                long time = 0;
+                try { time = Long.parseLong(file.modified()); } catch (NumberFormatException ignored) { }
+                row.put("modified",time > 0 && time <= 8640000000000000L ? time : 0);
+                if (preview(file)) row.put("preview",ORIGIN+"thumb/"+revision+"/"+rows.length());
+                rows.put(row);
+            }
+            if (volume != null) images = new Thumbnails(revision,volume,new ArrayList<>(files));
+            listing.put("loading",false).put("access",volume == null && error == null)
+                    .put("ready",volume != null).put("error",error).put("items",rows)
+                    .put("free",space[0]).put("total",space[1]).put("count",count).put("moving",moving);
+            if (ready) send(listing);
+        } catch (JSONException impossible) { throw new AssertionError(impossible); }
     }
 
-    private void screen(boolean active) {
-        listing = active;
-        selected.clear();
-        content.clear();
-        body.removeAllViews();
-        add.setVisibility(active ? VISIBLE : INVISIBLE);
-        update();
+    private void send(JSONObject message) {
+        if (message != null && !disposed && port != null) port.postMessage(new WebMessage(message.toString()));
     }
 
-    void status(String text) {
-        screen(false);
-        note(text);
+    void back() {
+        if (!ready) { desk.nas(); return; }
+        try { send(new JSONObject().put("type","back")); }
+        catch (JSONException impossible) { throw new AssertionError(impossible); }
     }
 
-    private void note(String text) {
-        TextView note = label(host,text,15,muted,false);
-        pad(note,20,16);
-        note.setGravity(Gravity.CENTER);
-        body.addView(note,new FrameLayout.LayoutParams(-1,-1));
-    }
-
-    void render(List<Transfer.Item> files, int count, boolean move) {
-        screen(true);
-        waiting = count;
-        moving = move;
-        content.addAll(files);
-        if (files.isEmpty()) note("Dieser Ordner ist leer.");
-        else {
-            body.addView(list,new FrameLayout.LayoutParams(-1,-1));
-            list.setSelection(0);
-        }
-        update();
-    }
-
-    boolean clearSelection() {
-        if (selected.isEmpty()) return false;
-        selected.clear();
-        update();
-        return true;
-    }
-
-    private void toggle(String name) {
-        if (!selected.add(name)) selected.remove(name);
-        update();
-    }
-
-    private void update() {
-        int count = selected.size();
-        String text = !listing ? "" : count > 0 ? count + " ausgewählt" :
-                content.size() + (content.size()==1 ? " Element" : " Elemente");
-        summary.setText(text);
-        all.setVisibility(!listing || content.isEmpty() ? GONE : VISIBLE);
-        all.setText(count == content.size() ? "Keine" : "Alle");
-        bottom.removeAllViews();
-        bottom.setVisibility(listing && (count>0 || waiting>0) ? VISIBLE : GONE);
-        if (count > 0) {
-            bottom.addView(icon(R.drawable.nav_close,"Auswahl aufheben",this::clearSelection));
-            bottom.addView(chip("Kopieren",true,() -> actions.copy(new ArrayList<>(selected),false)),new LayoutParams(0,-2,1));
-            bottom.addView(chip("Verschieben",false,() -> actions.copy(new ArrayList<>(selected),true)),new LayoutParams(0,-2,1));
-        } else if (waiting>0) {
-            String what = waiting + (waiting == 1 ? " Element" : " Elemente") + (moving ? " verschieben" : " kopieren");
-            bottom.addView(label(host,what,14,ink,false),new LayoutParams(0,-2,1));
-            bottom.addView(chip("Einfügen",true,actions::paste));
-            bottom.addView(icon(R.drawable.nav_close,"Auftrag aufheben",actions::clear));
-        }
-        adapter.notifyDataSetChanged();
-    }
-
-    private final class Files extends BaseAdapter {
-        @Override public int getCount() { return content.size(); }
-        @Override public Transfer.Item getItem(int position) { return content.get(position); }
-        @Override public long getItemId(int position) { return position; }
-        @Override public View getView(int position, View recycled, ViewGroup parent) {
-            Row row = recycled == null ? new Row() : (Row) recycled.getTag();
-            Transfer.Item item = getItem(position);
-            row.check.setChecked(selected.contains(item.path()));
-            row.check.setOnClickListener(v -> toggle(item.path()));
-            row.check.setContentDescription(item.name() + " auswählen");
-            row.name.setText(item.name());
-            row.meta.setText(item.folder() ? "Ordner" : item.bytes() < 0 ? "Datei" :
-                    Formatter.formatShortFileSize(host,item.bytes()));
-            row.image.setImageResource(item.folder() ? R.drawable.phone_folder : R.drawable.phone_file);
-            row.view.setBackground(background(host, row.check.isChecked() ? card : Color.TRANSPARENT,13));
-            return row.view;
-        }
-    }
-
-    private final class Row {
-        final LinearLayout view = line();
-        final ImageView image = new ImageView(host);
-        final CheckBox check = new CheckBox(host);
-        final TextView name = label(host,"",15,ink,true);
-        final TextView meta = label(host,"",13,muted,false);
-        Row() {
-            view.setTag(this);
-            pad(view,8,7);
-            view.setMinimumHeight(dp(host,68));
-            view.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-            view.addView(image,new LayoutParams(dp(host,40),dp(host,40)));
-            LinearLayout col = new LinearLayout(host);
-            col.setOrientation(VERTICAL);
-            pad(col,12,0);
-            name.setMaxLines(2);
-            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            stack(col,name,0);
-            stack(col,meta,3);
-            view.addView(col,new LayoutParams(0,-2,1));
-            check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
-            view.addView(check,new LayoutParams(dp(host,46),dp(host,46)));
-        }
+    void dispose() {
+        disposed = true;
+        images = null;
+        if (port != null) port.close();
+        removeView(view);
+        view.destroy();
     }
 }

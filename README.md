@@ -1,6 +1,6 @@
 # ReCasaOS for Android
 
-**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.3/ReCasaOS-1.0.1-beta.3.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.3)
+**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.4/ReCasaOS-1.0.1-beta.4.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.4)
 
 Manage your ReCasaOS NAS from your phone. Check system health, install services from the App Store, change server settings and move files between your NAS and Android storage.
 
@@ -9,10 +9,10 @@ The APK bundles the ReCasaOS dashboard and runs it inside Android System WebView
 <p align="center">
   <img src="docs/home.png" width="31%" alt="Mobile dashboard with system widgets and app tiles">
   <img src="docs/files.png" width="31%" alt="File manager with NAS and phone storage">
-  <img src="docs/settings.png" width="31%" alt="Server settings with the mobile connection category">
+  <img src="docs/phone.png" width="31%" alt="The same Files grid on Android storage">
 </p>
 
-*Dashboard, files and settings shown with sample data.*
+*The dashboard, NAS and phone storage with sample data.*
 
 ## Connect your server
 
@@ -47,12 +47,18 @@ Checking is manual. No NAS credentials or server addresses are sent to GitHub. T
 
 | In the app | Available controls |
 | --- | --- |
-| Dashboard | Check system widgets, resize and reorder tiles, organize favorites and show or hide the App Store shortcut. |
+| Dashboard | Check system widgets including upload and download rates, resize and reorder tiles, organize favorites and show or hide the App Store shortcut. |
 | App Store | Browse the catalogue, review details and install apps. Close the store from its header or use Android Back. |
 | Files | Browse the NAS, phone storage and available SD cards. Copy or move files and folders, upload and download. |
 | Settings | Manage the server using the dashboard controls available to your account. Search settings to find mobile options alongside server options. |
 | Connection | Switch automatically between Wi-Fi and mobile data, choose a fixed address or enable fallback when Wi-Fi cannot reach the server. |
 | App lock | Set a local password, choose when the app locks and optionally enable biometric unlock on compatible devices. |
+
+### Files on your phone
+
+Open **Files** and switch between **NAS**, **Handyspeicher** (phone) and any mounted SD card. All three use the ReCasaOS file browser. Use the eye to show or hide dotfiles, the arrows to sort by name, size, type or modification date and the view button to switch between grid and list. Tap a file to open it with an Android app. Use the circles to select items, choose copy or move, switch to your destination and paste. Check the transfer summary before confirming.
+
+Local folders are rendered on the device in an isolated copy of the bundled file browser. NAS services such as shared folders and the NAS recycle bin only apply to server files. Deleting a local item permanently removes it after confirmation.
 
 Android limits which folders apps can access. Pick a folder with the system picker or grant the optional all-files permission on supported devices for broader file management. Camera and microphone access are requested for web apps that need them. The local lock protects access on this phone. Your NAS account still determines which server operations are available.
 

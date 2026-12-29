@@ -1,15 +1,20 @@
-<!-- Only storage labels and a count leave the native file chooser. -->
+<!-- Shared storage strip. The NAS receives no device directory entries. -->
 <template>
-  <div v-if="drives.length" class="phone-places" aria-label="Speicherorte">
+  <div v-if="volumes.length" class="phone-places" aria-label="Speicherorte">
     <div class="phone-volumes">
-      <button type="button" aria-current="location" @click="nas">
+      <button type="button" :aria-current="!$device ? 'location' : null" @click="nas">
         <b-icon icon="nas" /><span>NAS</span>
       </button>
-      <button v-for="disk in drives" :key="disk.id" type="button" :data-device="disk.id" @click="open(disk.id)">
+      <button v-for="disk in volumes" :key="disk.id" type="button" :data-device="disk.id"
+        :aria-current="panel.device?.id === disk.id ? 'location' : null" @click="open(disk.id)">
         <b-icon :icon="disk.removable ? 'sd' : 'cellphone'" /><span>{{ disk.label }}</span>
       </button>
     </div>
-    <div v-if="count" class="phone-paste">
+    <div v-if="panel.device?.count" class="phone-paste">
+      <span>{{ panel.device.count }} {{ panel.device.count === 1 ? 'Element' : 'Elemente' }} {{ panel.device.moving ? 'verschieben' : 'kopieren' }}</span>
+      <button type="button" class="phone-clear" aria-label="Auswahl aufheben" @click="panel.deviceCommand('clear')"><b-icon icon="close" /></button>
+    </div>
+    <div v-else-if="count" class="phone-paste">
       <span>{{ count }} {{ count === 1 ? 'Element' : 'Elemente' }} {{ moving ? 'verschieben' : 'kopieren' }}</span>
       <button v-if="panel.canChangeHere" type="button" class="button is-rounded is-primary is-small" @click="paste">Einfügen</button>
       <span v-else>Nur Lesen</span>
@@ -27,12 +32,14 @@ export default {
   data() { return {drives:[], count:0, moving:false} },
   computed: {
     panel() { return this.filePanel },
+    volumes() { return this.$device ? this.panel.device.drives : this.drives },
     operation() { return this.$store.state.operateObject },
   },
   watch: {
     operation(next) { if (next && this.count) this.clear() },
   },
   mounted() {
+    if (this.$device) return
     this.unsubscribe = phone.subscribe(state => { this.drives = state?.devices || [] })
     phone.locationUpdate = this.update
     this.request('state')
@@ -43,6 +50,7 @@ export default {
   },
   methods: {
     nas() {
+      if (this.$device) return this.panel.deviceCommand('nas')
       if (this.panel.isMobile) this.$EventBus.$emit(events.SHOW_FILES_SIDEBAR)
       else if (this.panel.currentPath) this.panel.getFileList(this.panel.currentPath)
     },
@@ -57,9 +65,10 @@ export default {
     },
     clear() { this.request('clear') },
     open(id) {
+      if (this.$device) return this.panel.device.id === id ? this.panel.reload() : this.panel.deviceCommand('disk', {id})
       const plan = this.operation
       const paths = ['move','copy'].includes(plan?.type) ? plan.item.map(item=>item.from) : []
-      this.request('open', {id, paths, moving:plan?.type === 'move', owner:!!this.$store.getters.canWrite,
+      this.request('open', {id, paths, lang:this.$i18n.locale, moving:plan?.type === 'move', owner:!!this.$store.getters.canWrite,
         light:document.documentElement.dataset.theme === 'light',
         token:paths.length ? this.$store.state.access_token : ''})
     },
@@ -73,6 +82,8 @@ export default {
 </script>
 
 <style>
+.phone-dir { color:inherit; border:0; background:none; padding:0; cursor:pointer; display:flex; align-items:center; }
+.phone-dir .icon { font-size:1.45rem; }
 .file-panel .phone-places {
   flex:none; margin:0; padding:6px 12px 8px; border-bottom:1px solid var(--casa-divider-soft);
   background:var(--casa-surface-head); font-family:inherit;

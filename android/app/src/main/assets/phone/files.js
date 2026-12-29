@@ -10,6 +10,7 @@
   // Keep the dashboard's uploader and conflict handling. Android supplies only
   // selected documents, with relative names acknowledged before the change event.
   function assignFolder(node, panel) {
+    if (panel.device) return panel.uploaderInstance.assignBrowse(node, true)
     if (!node || node.querySelector('[data-phone-folder]')) return
     panel.uploaderInstance.assignBrowse(node, false, false, {
       accept:'application/x-recasa-folder', 'data-phone-folder':'true'

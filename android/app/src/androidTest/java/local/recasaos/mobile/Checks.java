@@ -266,6 +266,42 @@ public final class Checks extends Instrumentation {
 
     // Two user-granted document trees in the disposable emulator. The first
     // contains our four-byte A.txt. The second is a folder on a virtual SD card.
+    private void localPanel() throws Exception {
+        step("Originale Dateiansicht auf dem isolierten Android-Testgerät");
+        check(Devices.full(), "test storage permission");
+        Devices volumes = new Devices(activity);
+        Transfer.Volume phone = volumes.disk(volumes.get("phone"));
+        String root = "/ReCasaTest-"+UUID.randomUUID().toString().substring(0,8);
+        phone.folder(root);
+        phone.folder(root+"/Fotos");
+        phone.put(root+"/.hidden",new java.io.ByteArrayInputStream(new byte[0]),0);
+        phone.put(root+"/A.txt",new java.io.ByteArrayInputStream(new byte[0]),0);
+        evaluate("document.querySelector('[data-phone-tab=files]').click()");
+        expect("document.querySelector('[data-device=phone]')","NAS tab loaded");
+        evaluate("document.querySelector('[data-device=phone]').click()");
+        expect("location.origin==='https://android-files.invalid'", "offline origin");
+        step("Lokale Dateien laden");
+        expect("!!window.phoneDisk", "local data port after router startup");
+        expect("document.querySelector('.grid-card')", "offline panel");
+        step("Geräteordner, Ansicht und Zwischenablage prüfen");
+        evaluate("Array.from(document.querySelectorAll('.node-card')).find(x=>x.textContent.includes('"+root.substring(1)+"')).click()");
+        expect("document.querySelectorAll('.grid-card').length===2 && document.body.innerText.includes('A.txt')", "hidden by default");
+        String button = "document.querySelectorAll('.view-btns p[role=button]')";
+        evaluate(button+"[0].click()");
+        expect("document.querySelectorAll('.grid-card').length===3 && document.body.innerText.includes('.hidden')", "show hidden");
+        evaluate(button+"[0].click();"+button+"[2].click()");
+        expect("document.querySelectorAll('.node-list .tbody .tr').length===2", "list view");
+        evaluate("document.querySelector('.tool-bar input').click()");
+        expect("document.querySelector('.operation-toolbar .toolbar-item')","selection");
+        evaluate("document.querySelectorAll('.operation-toolbar .toolbar-item')[1].click()");
+        expect("document.querySelector('.phone-paste')","copy to local clipboard");
+        evaluate("document.querySelector('.phone-volumes button').click()");
+        expect("location.origin==='http://127.0.0.1:39147' && document.querySelector('.phone-paste .button')","NAS paste");
+        check("false".equals(evaluate("document.body.innerText.includes('"+root.substring(1)+"')")), "local names isolated");
+        for (Transfer.Item file : phone.children(root)) phone.remove(file);
+        phone.remove(Transfer.index(phone.children("/")).get(root));
+    }
+
     private void betweenStores() throws Exception {
         step("Test-API für die Dateioberfläche initialisieren");
         String base = "http://127.0.0.1:39147/";
@@ -274,10 +310,14 @@ public final class Checks extends Instrumentation {
         FileApiChecks.reset(base,session);
         NasDisk remote = new NasDisk(base,session,true);
         Devices devices = new Devices(activity);
-        check(!Devices.full(),"specific document tree grants only");
         Transfer.Volume phone = devices.disk(devices.get("phone"));
         Transfer.Volume card = devices.disk(devices.get("card-1"));
         check(phone != null && card != null, "two test trees");
+        boolean provision = Devices.full();
+        if (provision) {
+            check(!Transfer.index(phone.children("/")).containsKey("/A.txt"), "empty emulator test path");
+            phone.put("/A.txt",new java.io.ByteArrayInputStream(new byte[]{1,2,3,4}),4);
+        }
         check(Transfer.index(phone.children("/")).get("/A.txt").bytes()==4,"local fixture exists");
         String dest = "/ViaNAS-" + UUID.randomUUID().toString().substring(0,6);
         card.folder(dest);
@@ -287,9 +327,12 @@ public final class Checks extends Instrumentation {
                 "&& document.querySelectorAll('.phone-volumes [data-device]').length===2 " +
                 "&& !document.querySelector('.file-panel .loading-overlay')","NAS tab loaded");
         evaluate("document.querySelector('[data-device=phone]').click()");
-        click("A.txt auswählen");
-        click("Kopieren");
-        click("NAS");
+        expect("document.querySelector('.grid-card') && document.body.innerText.includes('A.txt')","test phone files");
+        evaluate("Array.from(document.querySelectorAll('.grid-card')).find(x=>x.textContent.includes('A.txt')).querySelector('input').click()");
+        expect("document.querySelector('.operation-toolbar .toolbar-item')","selection");
+        evaluate("document.querySelectorAll('.operation-toolbar .toolbar-item')[1].click()");
+        expect("document.querySelector('.phone-paste')","copy selected");
+        evaluate("document.querySelector('.phone-volumes button').click()");
         expect("document.querySelector('.phone-paste .button')?.innerText==='Einfügen'", "paste on NAS");
         // The dashboard refreshes its account from its own session on each
         // request. Supply the short-lived test identity on the same UI turn.
@@ -307,28 +350,27 @@ public final class Checks extends Instrumentation {
         expect("window.phoneSettings.files.$store.state.operateObject?.type==='move'", "NAS selection");
         evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','"+session+"');"+
                 "document.querySelector('[data-device=card-1]').click()");
-        click(dest.substring(1) + " auswählen");
-        click("Auswahl aufheben");
-        until(() -> {
-            AccessibilityNodeInfo name = find(dest.substring(1));
-            for (AccessibilityNodeInfo p = name; p != null; p = p.getParent())
-                if (p.isClickable()) return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            return false;
-        },"open destination");
-        waitLabel("Dieser Ordner ist leer.");
-        click("Einfügen");
+        expect("document.querySelector('.grid-card') && document.body.innerText.includes('"+dest.substring(1)+"')","card contents");
+        evaluate("Array.from(document.querySelectorAll('.node-card')).find(x=>x.textContent.includes('"+dest.substring(1)+"')).click()");
+        expect("!document.querySelector('.grid-card') && document.body.innerText.includes('"+dest.substring(1)+"') && document.querySelector('.modal-card-head .is-success')","open destination");
+        evaluate("document.querySelector('.modal-card-head .is-success').click()");
         step("Verschieben im Android-Dialog bestätigen");
         waitLabel("Verschieben?");
         click("Verschieben");
         step("SD-Karten-Ziel und Prüfsumme abgleichen");
-        waitLabel("A.txt auswählen");
+        expect("document.querySelector('.grid-card') && document.body.innerText.includes('A.txt')","card file");
         check(!Transfer.index(remote.children("/DATA")).containsKey("/DATA/A.txt"),"moved off NAS");
         java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
         check(card.digest(dest + "/A.txt",4,stop).equals(phone.digest("/A.txt",4,stop)),"SD contents verified");
-        click("NAS");
+        evaluate("document.querySelector('.phone-volumes button').click()");
         expect("!window.phoneSettings.files.$store.state.operateObject && !document.querySelector('.phone-paste')",
                 "clear both selections");
         evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','');true");
+        if (provision) {
+            card.remove(Transfer.index(card.children(dest)).get(dest+"/A.txt"));
+            card.remove(Transfer.index(card.children("/")).get(dest));
+            phone.remove(Transfer.index(phone.children("/")).get("/A.txt"));
+        }
     }
 
     private void directory() {
@@ -443,6 +485,7 @@ public final class Checks extends Instrumentation {
             if (selected == null || "stream".equals(selected)) documents(true);
             if ("folder".equals(selected)) directory();
             if ("between".equals(selected)) betweenStores();
+            if ("localPanel".equals(selected)) localPanel();
             result.putString("result", "OK: " + count);
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {

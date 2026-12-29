@@ -229,6 +229,7 @@ def build():
     # Only before sign-in or if the menu cannot be mounted, use the same
     # network form in a compact recovery dialog without dashboard controls.
     adapt('src/App.vue',
+        ("const customIconConfig =", "export const customIconConfig ="),
         ("import BrandBar from", "import PhonePreferences from './components/settings/PhonePreferences.vue'\nimport BrandBar from"),
         ('\n\tcomponents: {', '\n\tcomponents: {\n        PhonePreferences,'),
         ('<!-- Router View End -->', '''<!-- Router View End -->
@@ -255,13 +256,121 @@ def build():
                 return
             }
             this.appIframe = { ...appData, url }'''))
+    # A self-signed NAS can serve the HTTPS API even when its socket never
+    # supplies a second counter. Reuse Home's visibility-aware polling chain.
+    adapt('src/views/Home.vue',
+        ("this.canWrite || !this.canReadModule('system') || this.isDesktop",
+         "!this.canReadModule('system') || this.isDesktop"),
+        ("this.utilizationPoller = createPoller({ run: () => this.getHardwareInfo(), intervalMs: UTILIZATION_POLL_MS })",
+         """window.phoneSettings.lastNetPush = 0
+            this.utilizationPoller = createPoller({
+                run: () => Date.now() - window.phoneSettings.lastNetPush > 5500 ? this.getHardwareInfo() : undefined,
+                intervalMs: this.canWrite ? 3000 : UTILIZATION_POLL_MS,
+            })"""))
+    adapt('src/components/dashboard/HealthStrip.vue',
+        ("this.follow(JSON.parse(data.sys_net))", """const sample = typeof data.sys_net === 'string' ? JSON.parse(data.sys_net) : data.sys_net
+            if (sample?.length) {
+                this.follow(sample)
+                if (this.speed) window.phoneSettings.lastNetPush = Date.now()
+            }"""),
+        ("this.follow(info.net || [])", "if (info.net?.length) this.follow(info.net)"),
+        ("this.rates = this.rateWindow(sample)", """// Ignore a delayed REST response racing a newer live sample.
+            const current = this.net.find(row => row?.name === this.followed)
+            const next = sample.find(row => row?.name === this.followed)
+            if (next && current && Number(current.time) > 0) {
+                const lag = Number(current.time) - Number(next.time)
+                if (lag >= 0 && lag < 60) return
+            }
+            this.rates = this.rateWindow(sample)"""))
+    add_component('PhoneBrowser.vue')
+    adapt('src/main.js',
+        ("import App from '@/App.vue'", "import App, {customIconConfig} from '@/App.vue'"),
+        ("const app = createApp(App)", """const onDevice = location.origin === 'https://android-files.invalid'
+const app = createApp(onDevice ? defineAsyncComponent(() => import('@/components/settings/PhoneBrowser.vue')) : App)
+app.config.globalProperties.$device = onDevice"""),
+        ("import { createApp }", "import { createApp, defineAsyncComponent }"),
+        ("if (import.meta.env.VUE_APP_DEMO === '1') {", """if (onDevice) {
+    // No router, API client, socket or server credentials in the local Files panel.
+    app.config.globalProperties.$api = {}
+    app.config.globalProperties.$openAPI = {}
+    app.config.globalProperties.$buefy.config.setOptions(customIconConfig)
+    window.addEventListener('message', function connect(e) {
+        if (e.data !== 'local-volumes' || !e.ports[0]) return
+        window.removeEventListener('message', connect)
+        const channel = e.ports[0]
+        channel.onmessage = event => {
+            const config = JSON.parse(event.data)
+            if (config.type !== 'init') return
+            document.documentElement.dataset.theme = config.light ? 'light' : 'dark'
+            if (config.lang && Object.hasOwn(i18n.global.messages, config.lang)) {
+                i18n.global.locale = config.lang
+                localStorage.setItem('lang', config.lang)
+            }
+            window.phoneDisk = channel
+            app.use(store)
+            app.use(i18n)
+            app.mount('#app')
+        }
+        channel.postMessage('{"action":"init"}')
+    })
+} else if (import.meta.env.VUE_APP_DEMO === '1') {"""))
+    adapt('src/mixins/IconContainerMixin.js',
+        ('return this.getFileExt(this.item) ===', 'return !this.$device && this.getFileExt(this.item) ==='),
+        ('if (this.hasThumb(this.item))', 'if ((!this.$device || this.item.preview) && this.hasThumb(this.item))'),
+        ('const imgUrl = this.getThumbUrl(this.item)', 'const imgUrl = this.$device ? this.item.preview : this.getThumbUrl(this.item)'))
+    adapt('src/components/filebrowser/components/FileBreadcrumb.vue',
+        ("name: item == '' ? 'Root' : item", "name: item == '' ? (this.filePanel.device?.root || 'Root') : item"),
+        ("'$store.state.currentPath': {", """'filePanel.device.root'() {
+            this.pathCollection = this.buildPathArray(this.$store.state.currentPath)
+        },
+        '$store.state.currentPath': {"""))
+    adapt('src/components/filebrowser/components/ListView.vue',
+        ('<folder-size v-else', '<folder-size v-else-if="!$device"'))
     for component, trigger in [('GlobalActionButton', 'upfolder-btn'), ('EmptyHolder', 'eUpFolderBtn'),
                                ('ContextMenu', 'upfolderBtn')]:
-        adapt('src/components/filebrowser/components/' + component + '.vue',
+        extra = []
+        if component == 'ContextMenu':
+            extra = [
+                ('this.downloadFile(downItem)', 'this.filePanel.device ? this.filePanel.downloadFile(downItem) : this.downloadFile(downItem)'),
+                ('showSingleEdit && isWallpaperType', 'showSingleEdit && !filePanel.device && isWallpaperType'),
+                ('this.$store.dispatch(\'SET_SHORTCUT_DATA\', next)', """if (this.filePanel.device) this.filePanel.stars(next)
+            else this.$store.dispatch('SET_SHORTCUT_DATA', next)"""),
+                ('<template v-if="hasPasteData">', '''<b-dropdown-item v-if="filePanel.device && filePanel.hasPasteData" @click="paste()">{{ $t('Paste') }}</b-dropdown-item>
+                        <template v-if="!filePanel.device && hasPasteData">'''),
+                ('this.filePanel.uploaderInstance.opts.query.path =', 'if (this.filePanel.device) return\n            this.filePanel.uploaderInstance.opts.query.path ='),
+            ]
+        adapt('src/components/filebrowser/components/' + component + '.vue', *extra,
               (f"this.filePanel.uploaderInstance.assignBrowse(document.getElementById('{trigger}'), true)",
                f"window.phoneSettings.assignFolder(document.getElementById('{trigger}'), this.filePanel)"))
     add_component('PhoneLocations.vue')
     adapt('src/components/filebrowser/FilePanel.vue',
+        ('<b-sidebar ref="sidebar"', '<b-sidebar v-if="!$device" ref="sidebar"'),
+        ('''class="close-button" @click="$emit('close')"''', '''class="close-button" @click="$device ? deviceCommand('close') : $emit('close')"'''),
+        ('<uploader ref="uploader"', '''<component :is="$device ? 'div' : 'uploader'" ref="uploader"'''),
+        ('</uploader>', '</component>'),
+        ('<uploader-unsupport>', '<uploader-unsupport v-if="!$device">'),
+        ('<operation-status-bar>', '<operation-status-bar v-if="!$device">'),
+        ('<div v-show="showUploadList"', '<div v-if="!$device" v-show="showUploadList"'),
+        ('<sidebar-menu-button>', '''<b-dropdown v-if="$device" :mobile-modal="false" class="mr-3" aria-role="menu">
+                    <template #trigger><button class="phone-dir" aria-label="Dateimenü"><b-icon icon="menu" /></button></template>
+                    <b-dropdown-item @click="getFileList('/')">{{ device.root }}</b-dropdown-item>
+                    <b-dropdown-item @click="reload">{{ $t('Refresh') }}</b-dropdown-item>
+                    <b-dropdown-item @click="deviceCommand('access')">Speicherzugriff</b-dropdown-item>
+                    <b-dropdown-item v-for="star in $store.state.shortcutData" :key="star.path" @click="openStar(star)">
+                        <b-icon icon="star" size="is-small" /> {{ star.name }}
+                    </b-dropdown-item>
+                </b-dropdown>
+                <sidebar-menu-button v-else>'''),
+        ('<NewTabButton :params=', '''<button v-if="$device" class="phone-dir mr-2" aria-label="In Android öffnen" @click="deviceCommand('directory')">
+                        <b-icon icon="open-in-new" />
+                    </button>
+                    <NewTabButton v-else :params='''),
+        ('<empty-holder v-if="isEmpty"', '''<div v-if="$device && device.access" class="has-text-centered">
+                        <p class="mb-3">Wähle einen Ordner für {{ device.root }}.</p>
+                        <b-button rounded type="is-primary" @click="deviceCommand('choose')">Ordner auswählen</b-button>
+                        <b-button v-if="device.full" class="mt-2" rounded @click="deviceCommand('full')">Gesamten Speicher freigeben</b-button>
+                    </div>
+                    <empty-holder v-else-if="isEmpty"'''),
         ("import UploaderList from", "import PhoneLocations from '../settings/PhoneLocations.vue'\nimport UploaderList from"),
         ('\n\tcomponents: {', '\n\tcomponents: {\n        PhoneLocations,'),
         ('<!-- Header End -->', '<!-- Header End -->\n                            <PhoneLocations />'),
@@ -270,6 +379,12 @@ def build():
         ('\n\tunmounted() {', '''\n\tunmounted() {
         if (window.phoneSettings.files === this) window.phoneSettings.files = null'''))
     adapt('src/mixins/mixin.js',
+        ("operate(type, items) {", """operate(type, items) {
+            if (this.$device && this.filePanel) {
+                this.$refs.dropDown?.toggle()
+                this.filePanel.operate(type, items)
+                return
+            }"""),
         ('const url = this.getFileUrl(items)', '''const url = this.getFileUrl(items)
             const name = Array.isArray(items) ? 'Dateien.zip' : items.is_dir ? items.name + '.zip' : items.name
             if (window.phoneSettings.saveFile(url, name)) return'''))

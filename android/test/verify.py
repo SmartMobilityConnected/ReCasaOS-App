@@ -35,6 +35,8 @@ def verify(apk, tools, variant):
                                        text=True, encoding="utf-8", errors="replace")
     require(product_id + ".updates" in manifest and "androidx.core.content.FileProvider" in manifest,
             "Missing per-app update provider")
+    require(product_id + ".device" in manifest and "local.recasaos.mobile.LocalReadProvider" in manifest,
+            "Missing per-file read provider")
     for unwanted in ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
                      "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "QUERY_ALL_PACKAGES"):
         require("android.permission." + unwanted not in badging, "Unexpected permission " + unwanted)

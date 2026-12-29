@@ -19,6 +19,9 @@
         android:icon="@mipmap/ic_launcher" android:theme="@style/AppTheme"
         android:hardwareAccelerated="true" android:enableOnBackInvokedCallback="true"
         android:networkSecurityConfig="@xml/transport">
+        <provider android:name="local.recasaos.mobile.LocalReadProvider"
+            android:authorities="${applicationId}.device"
+            android:exported="false" android:grantUriPermissions="true" />
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
