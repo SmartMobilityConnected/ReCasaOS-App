@@ -1,7 +1,7 @@
 <template>
   <div class="_settings-card phone-prefs" :data-phone-group="kind" :data-ready="state ? 'yes' : null">
     <p v-if="!login" class="_settings-group">
-      {{ kind === 'display' ? 'Startseite auf diesem Gerät' : kind === 'lock' ? 'App-Sicherheit' : 'Zugang zum NAS' }}
+      {{ kind === 'display' ? 'Startseite auf diesem Gerät' : kind === 'lock' ? 'App-Sicherheit' : kind === 'updates' ? 'Android-App' : 'Zugang zum NAS' }}
     </p>
     <div v-if="kind === 'display'" class="_settings-section">
       <div class="_row phone-row" :class="{ 'is-out': out('phoneTiles') }">
@@ -23,6 +23,25 @@
         <input type="checkbox" role="switch" name="shortcut" :checked="state?.shortcut"
           :disabled="!state || saving" @change="changeLayout({shortcut:$event.target.checked})">
       </label>
+    </div>
+    <div v-else-if="kind === 'updates'" class="_settings-section">
+      <div class="_row phone-row phone-update" :class="{ 'is-out': out('phoneUpdate') }">
+        <div class="phone-line">
+          <b-icon icon="cellphone-arrow-down" />
+          <span>ReCasaOS für Android<small>Installiert · {{ state?.version || '–' }}</small></span>
+        </div>
+        <p :class="update.phase === 'error' ? 'phone-error' : 'phone-hint'" role="status" aria-live="polite">{{ updateText }}</p>
+        <progress v-if="update.phase === 'loading'" :value="update.percent >= 0 ? update.percent : undefined"
+          max="100" aria-label="Download der Android-App" />
+        <div class="phone-update-actions">
+          <button type="button" class="button is-rounded is-primary" data-app-update
+            :disabled="!state || ['checking','verifying'].includes(update.phase)" @click="updateAction">
+            {{ updateLabel }}
+          </button>
+          <button v-if="['available','ready'].includes(update.phase)" type="button"
+            class="button is-rounded" @click="command('checkUpdate')">Erneut prüfen</button>
+        </div>
+      </div>
     </div>
     <div v-else-if="kind === 'lock'" class="_settings-section">
       <button type="button" class="_row phone-row phone-line phone-lock"
@@ -97,6 +116,25 @@ export default {
     }
   },
   computed: {
+    update() { return this.state?.update || {} },
+    updateText() {
+      const { phase, version, percent, message, personal } = this.update
+      const source = personal ? 'dem NAS' : 'GitHub'
+      switch (phase) {
+        case 'checking': return 'Suche auf GitHub …'
+        case 'current': return 'Deine App ist auf dem neuesten Stand.'
+        case 'available': return 'Version ' + version + ' ist verfügbar. Download von ' + source + '.'
+        case 'loading': return 'Lade ' + version + ' von ' + source + (percent >= 0 ? ' · ' + percent + ' %' : ' …')
+        case 'verifying': return 'Prüfe die App und ihre Signatur …'
+        case 'ready': return message || 'Version ' + version + ' ist geprüft. Android fragt vor der Installation nach.'
+        case 'error': return message || 'Die Suche ist fehlgeschlagen. Versuche es erneut.'
+        default: return 'Auf GitHub nach neuen Versionen einschließlich Betas suchen.'
+      }
+    },
+    updateLabel() {
+      return ({checking:'Suche läuft …',available:'Update herunterladen',loading:'Abbrechen',
+        verifying:'Prüfung läuft …',ready:'Jetzt installieren'})[this.update.phase] || 'Auf GitHub prüfen'
+    },
     status() { return this.state?.status || 'checking' },
     statusText() {
       if (this.status === 'checking') return 'Verbinde …'
@@ -139,6 +177,12 @@ export default {
     out(id) { return this.matches && !this.matches.has(id) },
     arrange() { phone.arrange() },
     command(type) { phone.send({type}) },
+    updateAction() {
+      const type = ({available:'downloadUpdate',loading:'cancelUpdate',ready:'installUpdate'})[this.update.phase] || 'checkUpdate'
+      if (type === 'downloadUpdate' && this.update.personal)
+        phone.send({type, token:this.$store.state.access_token})
+      else this.command(type)
+    },
     reset() {
       if (!this.state) return
       this.mode = this.state.mode
@@ -226,6 +270,11 @@ html[data-theme="light"] .phone-prefs, html[data-theme="light"] #phone-settings 
   display:block; font-size:.795rem; color:var(--p-muted); line-height:1.38;
 }
 .phone-prefs .phone-hint { margin:.625rem 0 0; }
+.phone-prefs .phone-update { display:block; min-width:0; }
+.phone-update .phone-error { margin:.625rem 0 0; }
+.phone-update progress { display:block; width:100%; height:.45rem; accent-color:var(--p-accent); margin-top:.75rem; }
+.phone-update-actions { display:flex; flex-wrap:wrap; gap:.625rem; margin-top:.825rem; }
+.phone-update-actions .button { min-height:42px; height:auto; white-space:normal; font-size:.84rem; max-width:100%; }
 .phone-prefs .phone-error { color:var(--casa-danger,#e36668); margin:.4rem .8rem; }
 .phone-prefs .phone-warning { color:var(--casa-warning,#d79514); }
 .phone-prefs .phone-active { display:inline-flex; align-items:center; gap:5px; }

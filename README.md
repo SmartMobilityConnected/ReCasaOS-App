@@ -1,6 +1,6 @@
 # ReCasaOS for Android
 
-**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.1/ReCasaOS-1.0.1-beta.1.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.1)
+**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.2/ReCasaOS-1.0.1-beta.2.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.2)
 
 Manage your ReCasaOS NAS from your phone. Check system health, install services from the App Store, change server settings and move files between your NAS and Android storage.
 
@@ -22,6 +22,16 @@ The APK bundles the ReCasaOS dashboard and runs it inside Android System WebView
 4. Tap **Verbinden** and sign in to your server. To change addresses later, open **Einstellungen → Verbindung**. You can also reach the connection form from the login screen.
 
 Use HTTPS with a certificate trusted by Android. The app does not bypass certificate errors. Explicit HTTP addresses are supported, but traffic and login details travel unencrypted. Different server origins keep separate login sessions, so you may need to sign in once at each address.
+
+## Update the Android app
+
+If you have Beta 1, download and install Beta 2 over it once. Keep the existing app installed to preserve your settings. Future updates are available under **Einstellungen → Aktualisierungen → Android-App**.
+
+1. Tap **Auf GitHub prüfen** to look for newer releases, including betas.
+2. Tap **Update herunterladen**. The app downloads the APK from GitHub and checks its SHA-256 digest, package name, version and signing certificate.
+3. Tap **Jetzt installieren**. If prompted, allow ReCasaOS Beta to install apps from this source, then confirm the installation in Android.
+
+Checking is manual. No NAS credentials or server addresses are sent to GitHub. The Android app update runs separately from server and module updates. Read-only NAS accounts can also update the phone app.
 
 ## What you can do
 

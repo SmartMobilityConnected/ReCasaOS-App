@@ -89,10 +89,13 @@ def integrate_settings():
           ("{ id: 'storage',", """{ id: 'connection', name: 'Verbindung', hint: 'WLAN, mobile Daten, Tailscale', icon: 'wifi' },
     { id: 'storage',"""),
           ("icon: 'account-multiple-outline', owner: true", "icon: 'account-multiple-outline'"),
+          ("icon: 'update', owner: true", "icon: 'update'"),
           (".filter(c => canWrite || !c.owner)", """.filter(c => canWrite || !c.owner).map(c =>
+        c.id === 'updates' ? { ...c, hint: canWrite ? 'Android-App, System, Module' : 'Android-App' } :
         !canWrite && c.id === 'accounts' ? { ...c, hint:'Kennwort und Biometrie' } : c)"""))
     adapt('src/components/settings/search.js',
           ('export const SETTINGS_ROWS = [', """export const SETTINGS_ROWS = [
+    { id:'phoneUpdate', category:'updates', label:'ReCasaOS für Android', keywords:'app aktualisierungen aktualisieren github update installieren beta herunterladen version' },
     { id:'phoneTiles', category:'display', label:'Kachelgröße', keywords:'kacheln größe groesse klein standard groß startseite app dashboard' },
     { id:'phoneOrder', category:'display', label:'Kacheln anordnen', keywords:'anordnung reihenfolge verschieben sortieren startseite favoriten app' },
     { id:'phoneShortcut', category:'display', label:'App-Store in der Fußleiste', keywords:'store appstore app store tab leiste menü unten' },
@@ -111,6 +114,15 @@ def integrate_settings():
     display = category('display')
     accounts = category('accounts')
     storage = category('storage')
+    updates = category('updates')
+    mobile_updates = updates.replace('v-if="$store.getters.canWrite" ', '', 1).replace(
+        '''{{ $t("The version of the system, when it updates, and its modules.") }}''',
+        '''{{ canWrite ? 'Android-App, NAS und Module getrennt aktualisieren.' : 'Die App auf diesem Gerät aktualisieren.' }}''')
+    intro, rows = mobile_updates.split(cards)
+    server, tail = rows.rsplit('</div>', 1)
+    mobile_updates = intro + cards + '''
+        <PhonePreferences kind="updates" :matches="settingsSearching ? settingsMatches : null" />
+        <template v-if="$store.getters.canWrite">''' + server + '</template></div>' + tail
     local_lock = accounts.replace('v-if="$store.getters.canWrite" ', '', 1).replace(
         """{{ $t("Who signs in to the box, and from where.") }}""",
         """{{ canWrite ? $t("Who signs in to the box, and from where.") : 'Die App auf diesem Gerät schützen.' }}""")
@@ -138,6 +150,7 @@ def integrate_settings():
             <PhonePreferences kind="display" :matches="settingsSearching ? settingsMatches : null" />''', 1)),
         (storage, network + '\n' + storage),
         (accounts, local_lock),
+        (updates, mobile_updates),
         ('\n\tmounted() {', '''\n\tmounted() {
         window.phoneSettings.menu = this'''),
         ('\n\tbeforeUnmount() {', '''\n\tbeforeUnmount() {

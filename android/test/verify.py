@@ -30,6 +30,11 @@ def verify(apk, tools, variant):
     require(f"versionCode='{META['version_code']}'" in badging and f"versionName='{version}'" in badging, "Version mismatch")
     require(("application-debuggable" in badging) == preview, "Debug flag mismatch")
     require("android.permission.MANAGE_EXTERNAL_STORAGE" in badging, "Missing file-manager option")
+    require("android.permission.REQUEST_INSTALL_PACKAGES" in badging, "Missing update permission")
+    manifest = subprocess.check_output([tools / "aapt2.exe", "dump", "xmltree", apk, "--file", "AndroidManifest.xml"],
+                                       text=True, encoding="utf-8", errors="replace")
+    require(product_id + ".updates" in manifest and "androidx.core.content.FileProvider" in manifest,
+            "Missing per-app update provider")
     for unwanted in ("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
                      "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "QUERY_ALL_PACKAGES"):
         require("android.permission." + unwanted not in badging, "Unexpected permission " + unwanted)
@@ -64,6 +69,15 @@ def verify(apk, tools, variant):
                 key = "assets/" + file.relative_to(folder).as_posix()
                 require(key not in expected_files, "Duplicate input " + key)
                 expected_files[key] = file
+        # AndroidX contributes ART profiles. Verify both generated files byte
+        # for byte against the matching Gradle outputs just like dashboard assets.
+        task = 'compile' + variant.title() + 'ArtProfile'
+        intermediates = ROOT / 'android/app/build/intermediates'
+        for folder, filename in [('binary_art_profile', 'baseline.prof'),
+                                 ('binary_art_profile_metadata', 'baseline.profm')]:
+            profile = intermediates / folder / variant / task / filename
+            if profile.is_file():
+                expected_files['assets/dexopt/' + filename] = profile
         missing = sorted(set(expected_files) - set(entries))
         require(not missing, "Missing packaged assets " + str(missing[:8]))
         require(not (set(entries) - set(expected_files)), "Additional unverified assets")

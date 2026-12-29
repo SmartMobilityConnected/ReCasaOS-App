@@ -5,6 +5,10 @@ plugins {
     id 'com.android.application'
 }
 
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}
+
 def base = rootDir.parentFile
 def meta = new JsonSlurper().parse(new File(base, 'APP_PROJECT.json'))
 def web = new File(base, '_work/ui/build/sysroot/var/lib/casaos/www')
@@ -19,6 +23,8 @@ android {
         testInstrumentationRunner 'local.recasaos.mobile.Checks'
         versionCode meta.version_code
         versionName meta.version
+        buildConfigField 'String', 'REPOSITORY', JsonOutput.toJson(meta.repository)
+        buildConfigField 'String', 'UPDATE_FOLDER', '""'
         buildConfigField 'String', 'WIFI', '""'
         buildConfigField 'String', 'MOBILE', '""'
         buildConfigField 'boolean', 'PREVIEW', 'false'

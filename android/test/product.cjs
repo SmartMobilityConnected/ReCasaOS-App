@@ -12,7 +12,8 @@ const output = path.resolve('_work/shots')
 const initial = {
   devices:[{id:'phone',label:'Handyspeicher',removable:false}],
   wifi:'https://wifi.invalid/', mobile:'https://mobile.invalid/', paired:false, active:'wifi',
-  mode:'auto', type:'profile', status:'online', size:'normal', shortcut:true, lock:false, fallback:false
+  mode:'auto', type:'profile', status:'online', size:'normal', shortcut:true, lock:false, fallback:false,
+  version:'1.0.1-beta.2', update:{phase:'idle'}
 }
 fs.mkdirSync(output, {recursive:true})
 
@@ -61,12 +62,22 @@ async function run() {
       const app = channel.port2
       app.onmessage = ({data})=>{
         const msg = JSON.parse(data)
+        const phase = {checkUpdate:'available',downloadUpdate:'loading',cancelUpdate:'available',installUpdate:'ready'}[msg.type]
+        if (phase) {
+          window.testUpdateAction = msg
+          window.updateState(phase)
+          return
+        }
         if (msg.type!=='settings') return
         profile = {...profile,...msg,type:'profile',saved:true}
         app.postMessage(JSON.stringify(profile))
       }
       app.postMessage(JSON.stringify(profile))
       window.setStatus = status => app.postMessage(JSON.stringify({...profile,status,saved:false}))
+      window.updateState = (phase,message='') => {
+        profile.update={phase,version:'1.0.1-beta.10',percent:42,message}
+        app.postMessage(JSON.stringify({...profile,saved:false}))
+      }
     },initial)
     try {
       await page.goto(origin+'/', {waitUntil:'domcontentloaded'})
@@ -169,8 +180,13 @@ async function run() {
       await page.waitForSelector('[data-settings-tab=accounts]')
       await page.waitForTimeout(500)
       const categories = await page.locator('[data-settings-tab]').evaluateAll(tabs=>tabs.map(t=>t.dataset.settingsTab))
-      assert.deepEqual(categories,['display','connection','accounts'])
+      assert.deepEqual(categories,['display','connection','accounts','updates'])
       assert.equal(await page.locator('[data-phone-tab=appstore], [data-phone-store]').count(),0)
+      await page.tap('[data-settings-tab=updates]')
+      await page.waitForSelector('#settings-updates .phone-update:visible')
+      assert.equal(await page.locator('#settings-updates ._settings-card').count(),1)
+      assert.equal(await page.locator('#settings-updates ._check-updates').count(),0)
+      assert(await page.evaluate(()=>window.phoneSettings.back()))
       await page.tap('[data-settings-tab=accounts]')
       await page.waitForSelector('#settings-accounts .phone-lock:visible')
       assert.equal(await page.locator('#settings-accounts ._settings-card').count(),1)

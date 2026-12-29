@@ -26,6 +26,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     private Profile profile;
     private ServerSetup setup;
     private Connections connections;
+    private AppUpdates updates;
     private Pages pages;
     private Documents documents;
     private StorageDesk storage;
@@ -51,6 +52,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         storage = new StorageDesk(this, content, this::onLockChanged);
         pages = new Pages(this, content, documents, media, storage, this);
         connections = new Connections(this, profile, this);
+        updates = new AppUpdates(this, () -> publish(false));
         if (Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, pages::back);
@@ -166,6 +168,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         JSONObject data = profile.message(mobile, deferred ? "deferred" : status, lock.enabled(), lock.biometric(), lock.minutes());
         try {
             data.put("saved", saved);
+            data.put("update", updates.state());
             storage.publish(data);
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
         pages.publish(data);
@@ -189,6 +192,10 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
                     if (changed) connections.saved();
                     break;
                 case "retry": connections.retry(); break;
+                case "checkUpdate": updates.check(); break;
+                case "downloadUpdate": updates.download(current, request.optString("token")); break;
+                case "cancelUpdate": updates.cancel(); break;
+                case "installUpdate": updates.install(); break;
                 case "lockSettings": lock.settings(); break;
                 case "lockNow": lock.lock(); break;
                 case "directory": documents.folders.reply(view, port, request.getString("step")); break;
@@ -201,7 +208,8 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (!storage.result(requestCode, resultCode, data) && !documents.result(requestCode, resultCode, data))
+        if (!updates.result(requestCode, blocked()) && !storage.result(requestCode, resultCode, data)
+                && !documents.result(requestCode, resultCode, data))
             super.onActivityResult(requestCode, resultCode, data);
     }
 
@@ -234,6 +242,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         closed = true;
         ui.removeCallbacksAndMessages(null);
         if (running) connections.close();
+        updates.close();
         pages.close();
         documents.close();
         storage.close();
