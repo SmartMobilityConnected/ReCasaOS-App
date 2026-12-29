@@ -74,7 +74,7 @@ public final class Checks extends Instrumentation {
 
     private AccessibilityNodeInfo find(String name) {
         ArrayList<AccessibilityNodeInfo> items = nodes(n -> context.getPackageName().equals(String.valueOf(n.getPackageName()))
-                && (name.equalsIgnoreCase(String.valueOf(n.getText())) || name.equals(String.valueOf(n.getContentDescription()))));
+                && (name.toUpperCase(java.util.Locale.GERMAN).equals(String.valueOf(n.getText()).toUpperCase(java.util.Locale.GERMAN)) || name.equals(String.valueOf(n.getContentDescription()))));
         return items.isEmpty() ? null : items.get(0);
     }
 
@@ -343,6 +343,8 @@ public final class Checks extends Instrumentation {
         click("Kopieren");
         step("Hochladen abgeschlossen und Testdatei auf dem NAS prüfen");
         expect("!document.querySelector('.phone-paste')", "upload clipboard consumed");
+        for(int i=0;i<200 && TransferService.busy();i++)Thread.sleep(100);
+        check(!TransferService.busy(),"queue settled");
         check(Transfer.index(remote.children("/DATA")).get("/DATA/A.txt").bytes()==4,"NAS content");
         step("NAS-Auswahl auf die virtuelle SD-Karte übertragen");
         evaluate("window.phoneSettings.files.$store.commit('SET_OPERATE_OBJECT',"+
@@ -451,12 +453,153 @@ public final class Checks extends Instrumentation {
         evaluate("document.getElementById('checkFile').remove();window.phoneSettings.transfer=window.respond;true");
     }
 
+    private void phoneFeatures() throws Exception {
+        DashboardActivity host=(DashboardActivity)activity;
+        step("Interne PDF-Vorschau mit zwei Testseiten");
+        java.io.File file=new java.io.File(context.getCacheDir(),"demo.pdf");
+        try {
+            android.graphics.pdf.PdfDocument doc=new android.graphics.pdf.PdfDocument();
+            try(java.io.OutputStream out=new java.io.FileOutputStream(file)) {
+                for(int n=1;n<3;n++) {
+                    var sheet=doc.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(210,297,n).create());
+                    sheet.getCanvas().drawText("Test "+n,15,50,new android.graphics.Paint());
+                    doc.finishPage(sheet);
+                }
+                doc.writeTo(out);
+            }finally{doc.close();}
+            DeviceDisk disk=new DeviceDisk("preview",context.getCacheDir());
+            runOnMainSync(()->Preview.open(host,disk,"/demo.pdf"));
+            waitLabel("1 / 2");
+            click("Weiter");
+            waitLabel("2 / 2");
+            click("Schließen");
+        } finally {file.delete();}
+        step("Teilen in einen NAS-Ordner und Übertragungsmanager");
+        String base="http://127.0.0.1:39147/";
+        String session="fixture-"+UUID.randomUUID();
+        FileApiChecks.reset(base,session);
+        android.content.ContentResolver resolver=context.getContentResolver();
+        var values=new android.content.ContentValues();
+        String name="demo-"+UUID.randomUUID()+".txt";
+        values.put("_display_name",name);
+        values.put("mime_type","text/plain");
+        android.net.Uri uri=resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+        check(uri!=null,"temporary media row");
+        try {
+            try(java.io.OutputStream out=resolver.openOutputStream(uri)){out.write(new byte[]{1,2,3,4});}
+            Intent shared=new Intent(Intent.ACTION_SEND).setType("text/plain");
+            shared.setClipData(android.content.ClipData.newRawUri("demo",uri));
+            shared.putExtra(Intent.EXTRA_STREAM,uri);
+            shared.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.grantUriPermission(context.getPackageName(),uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            evaluate("document.querySelector('[data-phone-tab=files]').click()");
+            expect("window.phoneSettings.files?.currentPath==='/DATA'","test folder loaded");
+            evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','"+session+"');true");
+            waitForIdleSync();
+            runOnMainSync(()->host.onNewIntent(shared));
+            waitLabel("Hier speichern");
+            click("Hier speichern");
+            waitLabel("Kopieren?");
+            click("Kopieren");
+            NasDisk nas=new NasDisk(base,session,true);
+            for(int i=0;i<100 && !Transfer.index(nas.children("/DATA")).containsKey("/DATA/"+name);i++)Thread.sleep(150);
+            check(Transfer.index(nas.children("/DATA")).get("/DATA/"+name).bytes()==4,"shared bytes");
+            runOnMainSync(()->TransferService.show(host));
+            waitLabel("Übertragungen");
+            click("Schließen");
+        }finally{resolver.delete(uri,null,null);}
+        step("NAS-Profil anlegen und zum vorherigen Profil zurückwechseln");
+        android.content.SharedPreferences prefs=context.getSharedPreferences("phone",0);
+        if(!Biometrics.available(host)){
+            prefs.edit().putBoolean("guard",true).apply();
+            try{
+                AtomicReference<Boolean> allowed=new AtomicReference<>();
+                runOnMainSync(()->host.authorize("shutdown",allowed::set));
+                check(Boolean.FALSE.equals(allowed.get()),"fail closed without biometric");
+            }finally{prefs.edit().remove("guard").apply();}
+        }
+        String original=new Profile(prefs).address(false);
+        runOnMainSync(()->new Servers(host,()->{}).show());
+        click("+  NAS hinzufügen");
+        waitLabel("Speichern und öffnen");
+        until(()->nodes(n->n.isEditable()).size()==3,"profile fields");
+        String[] fields={"Testprofil","https://nas.example.org","https://mobile.example.org"};
+        for(int i=0;i<fields.length;i++){
+            Bundle args=new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,fields[i]);
+            check(nodes(n->n.isEditable()).get(i).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args),"profile input");
+        }
+        click("Speichern und öffnen");
+        until(()->new Servers(host,()->{}).name().equals("Testprofil"),"new profile");
+        check(new Profile(prefs).address(true).equals("https://mobile.example.org/"),"mobile address");
+        runOnMainSync(()->new Servers(host,()->{}).save(0));
+        check(new Profile(prefs).address(false).equals(original),"previous profile");
+    }
+
+    private void integrations() throws Exception {
+        String base="http://127.0.0.1:39147/";
+        String session="fixture-"+UUID.randomUUID();
+        FileApiChecks.reset(base,session);
+        step("Android-Dateidialog mit Test-NAS");
+        String auth=NasDocuments.authority(context);
+        android.content.ContentResolver resolver=context.getContentResolver();
+        android.net.Uri roots=android.provider.DocumentsContract.buildRootsUri(auth);
+        NasDocuments.bind(context,base,session,true,"Test");
+        try {
+            String id;
+            try(android.database.Cursor c=resolver.query(roots,new String[]{"document_id"},null,null,null)) {
+                check(c!=null && c.moveToFirst(),"root registered");
+                id=c.getString(0);
+            }
+            android.net.Uri root=android.provider.DocumentsContract.buildDocumentUri(auth,id);
+            android.net.Uri uri=android.provider.DocumentsContract.createDocument(resolver,root,"text/plain","probe.txt");
+            check(uri!=null,"create provider document");
+            try(java.io.OutputStream out=resolver.openOutputStream(uri)){out.write(new byte[]{1,2,3,4});}
+            NasDisk disk=new NasDisk(base,session,true);
+            for(int i=0;i<80 && !Transfer.index(disk.children("/DATA")).containsKey("/DATA/probe.txt");i++)
+                Thread.sleep(100);
+            try(java.io.InputStream in=resolver.openInputStream(uri)){
+                check(in.read()==1 && in.read()==2 && in.read()==3 && in.read()==4 && in.read()==-1,"provider bytes");
+            }
+            NasDocuments.bind(context,base,"fixture-"+UUID.randomUUID(),true,"Other");
+            try {
+                try(java.io.InputStream in=resolver.openInputStream(uri)){check(in==null,"stale URI rejected");}
+            } catch(java.io.FileNotFoundException expected){check(true,"expired grant");}
+        } finally {NasDocuments.bind(context,null,null,false,null);}
+        try(android.database.Cursor c=resolver.query(roots,null,null,null,null)) {
+            check(c!=null && c.getCount()==0,"no session");
+        }
+        step("Widgetwerte, Navigation und Vorschauformate");
+        NasWidget.clear(context);
+        NasWidget.sample(context,new org.json.JSONArray("[25,50,5,20,45,1048576,421.666666]"));
+        android.content.SharedPreferences values=context.getSharedPreferences("widget",0);
+        check(values.getString("tx","").replace(',','.').equals("↑  421.67 B/s"),"widget speed");
+        check(values.getString("info","").contains("25 %"),"widget storage");
+        NasWidget.clear(context);
+        check(values.getAll().isEmpty(),"widget reset");
+        for(String ext:new String[]{"JPG","webp","mp4","mp3","ogg","pdf"})check(Preview.supports("/file."+ext),ext);
+        check(!Preview.supports("/file.mp3.zip"),"unsupported format");
+        Profile profile=new Profile(context.getSharedPreferences("demo",0));
+        org.json.JSONObject state=profile.message(false,"online",false,false,0);
+        state.put("tabs",new org.json.JSONArray().put("files").put("settings"));
+        profile.save(state);
+        check(profile.message(false,"online",false,false,0).getJSONArray("tabs").getString(0).equals("files"),"nav order");
+        try {profile.save(state.put("tabs",new org.json.JSONArray().put("files")));throw new AssertionError();}
+        catch(IllegalArgumentException expected){check(true,"keep settings");}
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
             context = getTargetContext();
             check(context.getPackageName().equals(BuildConfig.APPLICATION_ID) && BuildConfig.PREVIEW, "preview only");
             check(android.os.Build.MODEL.contains("sdk") || android.os.Build.HARDWARE.startsWith("ranchu"), "emulator only");
+            if ("integrations".equals(selected)) {
+                integrations();
+                result.putString("result", "OK: " + count);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("api".equals(selected)) {
                 step("Dateien zwischen Android und lokaler Test-API übertragen");
                 int tested = FileApiChecks.run(context);
@@ -484,6 +627,7 @@ public final class Checks extends Instrumentation {
             if (selected == null || "ui".equals(selected) || "documents".equals(selected)) documents(false);
             if (selected == null || "stream".equals(selected)) documents(true);
             if ("folder".equals(selected)) directory();
+            if ("phoneFeatures".equals(selected)) phoneFeatures();
             if ("between".equals(selected)) betweenStores();
             if ("localPanel".equals(selected)) localPanel();
             result.putString("result", "OK: " + count);

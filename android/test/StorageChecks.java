@@ -109,6 +109,22 @@ public final class StorageChecks {
             task(phone,sd).run(List.of("/noch.txt","/a.txt"),"/Fotos/Leer",true);
             test(Files.readString(card.resolve("Fotos/Leer/noch.txt")).equals("sicher"));
             test(!Files.exists(root.resolve("noch.txt")) && !Files.exists(root.resolve("a.txt")));
+            for(boolean cancel : new boolean[]{true,false}) {
+                Transfer paused=task(sd,phone);
+                paused.pause(true);
+                var worker=new java.util.concurrent.FutureTask<Boolean>(()->{
+                    try {paused.run(List.of("/Fotos/Leer/noch.txt"),"/",false);return true;}
+                    catch(java.io.InterruptedIOException stopped){return false;}
+                });
+                Thread thread=new Thread(worker);
+                thread.setDaemon(true);
+                thread.start();
+                for(int i=0;i<100 && thread.getState()!=Thread.State.WAITING;i++)Thread.sleep(10);
+                test(paused.paused() && thread.getState()==Thread.State.WAITING && !Files.exists(root.resolve("noch.txt")));
+                if(cancel)paused.cancel();else paused.pause(false);
+                test(worker.get(3,java.util.concurrent.TimeUnit.SECONDS)!=cancel);
+                test(!paused.paused() && Files.exists(root.resolve("noch.txt"))!=cancel);
+            }
             final Transfer[] interrupt = new Transfer[1];
             interrupt[0] = new Transfer(sd,phone,(step,files,bytes,total)->{
                 if (bytes>0) interrupt[0].cancel();

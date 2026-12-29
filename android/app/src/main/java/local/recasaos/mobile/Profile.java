@@ -46,6 +46,17 @@ final class Profile {
         boolean fallback = data.optBoolean("fallback", false);
         boolean changed = !mode.equals(mode()) || !address(false).equals(wifi)
                 || !address(true).equals(mobile) || prefs.getBoolean("fallback", false) != fallback;
+        org.json.JSONArray tabs=data.optJSONArray("tabs");
+        if(tabs!=null){
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            for(int i=0;i<tabs.length();i++){
+                String key=tabs.getString(i);
+                if(!Arrays.asList("home","files","apps","settings","appstore").contains(key)||!seen.add(key))
+                    throw new IllegalArgumentException();
+            }
+            if(!seen.contains("settings"))throw new IllegalArgumentException();
+            prefs.edit().putString("tabs",tabs.toString()).apply();
+        }
         prefs.edit().putString("wifi", wifi)
                 .putString("mobile", mobile)
                 .putString("mode", mode).putString("size", size)
@@ -60,6 +71,7 @@ final class Profile {
                     .put("wifi", address(false)).put("mobile", address(true))
                     .put("mode", mode()).put("active", mobile ? "mobile" : "wifi")
                     .put("status", status).put("size", prefs.getString("size", "normal"))
+                    .put("tabs",new org.json.JSONArray(prefs.getString("tabs","[\"home\",\"apps\",\"files\",\"appstore\",\"settings\"]")))
                     .put("shortcut", prefs.getBoolean("shortcut", true))
                     .put("fallback", prefs.getBoolean("fallback", false))
                     .put("lock", locked).put("biometric", biometric).put("lockMinutes", minutes)

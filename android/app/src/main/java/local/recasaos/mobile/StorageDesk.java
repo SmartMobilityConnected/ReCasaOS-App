@@ -50,7 +50,7 @@ final class StorageDesk {
         public void onReceive(Context context, Intent intent) {
             if (closed) return;
             changed.run();
-            if (screen != null && job == null && active) refreshDrives();
+            if (screen != null && active) refreshDrives();
         }
     };
     private WebView page;
@@ -64,11 +64,7 @@ final class StorageDesk {
     private java.util.Map<String,Transfer.Item> listed = Collections.emptyMap();
     private boolean closed, active, light, fullAccess;
     private AlertDialog popup;
-    private LinearLayout progressBar;
-    private TextView progressText;
-    private volatile Transfer job;
-    private long lastUpdate;
-    private String lastPhase, pendingMessage;
+    private String pendingMessage;
     private Clip clip;
     private record Clip(Transfer.Volume origin, String title, List<String> paths, boolean moving, boolean owner) {
         boolean remote() { return origin instanceof NasDisk; }
@@ -91,7 +87,7 @@ final class StorageDesk {
     }
 
     void publish(JSONObject state) throws JSONException { state.put("devices",devices.message()); }
-    boolean transferring() { return job != null; }
+    boolean transferring() { return TransferService.busy(); }
     boolean visible() { return screen != null || popup != null; }
 
     void resume() {
@@ -102,13 +98,13 @@ final class StorageDesk {
             // uses a different root. Never interpret a pending path under both.
             fullAccess = Devices.full();
             current = "/";
-            if (job == null && clip != null && !clip.remote()) {
+            if (clip != null && !clip.remote()) {
                 clip = null;
                 signal(false,false);
             }
         }
         changed.run();
-        if (screen != null && job == null) refreshDrives();
+        if (screen != null) refreshDrives();
         if (afterUnlock != null) { Runnable next = afterUnlock; afterUnlock = null; next.run(); }
         if (pendingMessage != null) {
             String message = pendingMessage;
@@ -135,7 +131,7 @@ final class StorageDesk {
     }
 
     void receive(WebView view, WebMessagePort sender, String origin, JSONObject request) throws JSONException {
-        if (!active || closed || job != null || popup != null || screen != null) return;
+        if (!active || closed || popup != null || screen != null) return;
         String action = request.getString("action");
         if (view != page || port != sender) {
             if (!"open".equals(action)) return;
@@ -192,7 +188,7 @@ final class StorageDesk {
     }
 
     public void disk(String id) {
-        if (!active || job != null || screen == null) return;
+        if (!active || screen == null) return;
         Devices.Drive next = devices.get(id);
         if (next == null) { toast("Speicher nicht verfügbar."); return; }
         drive = next;
@@ -201,13 +197,13 @@ final class StorageDesk {
     }
 
     public void open(String path) {
-        if (job != null || screen == null) return;
+        if (screen == null) return;
         current = path;
         reload();
     }
 
     public void reload() {
-        if (screen == null || !active || job != null || drive == null) return;
+        if (screen == null || !active || drive == null) return;
         int checked = ++revision;
         Devices.Drive selected = drive;
         String path = current;
@@ -236,7 +232,7 @@ final class StorageDesk {
     }
 
     public void nas() {
-        if (screen == null || job != null) return;
+        if (screen == null) return;
         ++revision;
         root.removeView(screen);
         screen.dispose();
@@ -253,11 +249,11 @@ final class StorageDesk {
     }
 
     public void back() {
-        if (screen != null && job == null) screen.back();
+        if (screen != null) screen.back();
     }
 
     public void choose(boolean full) {
-        if (!active || drive == null || job != null) return;
+        if (!active || drive == null) return;
         try {
             if (full) devices.grantFull();
             else devices.select(drive);
@@ -265,7 +261,7 @@ final class StorageDesk {
     }
 
     public void access() {
-        if (!active || drive == null || job != null || popup != null) return;
+        if (!active || drive == null || popup != null) return;
         AlertDialog.Builder info = new AlertDialog.Builder(host).setTitle("Speicherzugriff")
                 .setNegativeButton("Schließen",null);
         if (Devices.full()) {
@@ -307,12 +303,12 @@ final class StorageDesk {
     }
 
     private void show(AlertDialog.Builder builder) {
-        if (!active || popup != null || closed) return;
+        if (!active || (popup != null && popup.isShowing()) || closed) return;
         AlertDialog dialog = builder.create();
         popup = dialog;
         dialog.setOnDismissListener(d -> {
             if (popup == dialog) popup = null;
-            if (active && !closed && screen == null && job == null) changed.run();
+            if (active && !closed && screen == null) changed.run();
         });
         dialog.show();
     }
@@ -320,7 +316,7 @@ final class StorageDesk {
     // Only the isolated, asset-only browser has this port. Never route a
     // storage command from the network-facing page into local().
     void local(StorageView sender, JSONObject command) throws JSONException, IOException {
-        if (closed || !active || sender != screen || job != null || popup != null || drive == null) return;
+        if (closed || !active || sender != screen || popup != null || drive == null) return;
         String action = command.getString("action");
         if (!"nas".equals(action) && !"close".equals(action) && command.getInt("revision") != revision) return;
         switch (action) {
@@ -332,6 +328,7 @@ final class StorageDesk {
             case "disk": disk(command.getString("id")); return;
             case "open": open(Transfer.path(command.getString("path"))); return;
             case "up": if (current.equals("/")) nas(); else open(Transfer.parent(current)); return;
+            case "manager": TransferService.show(host); return;
             case "reload": reload(); return;
             case "access": access(); return;
             case "choose": choose(false); return;
@@ -344,6 +341,10 @@ final class StorageDesk {
         String base = current;
         if ("view".equals(action) || "directory".equals(action)) {
             String path = action.equals("view") ? Transfer.path(command.getString("path")) : current;
+            if("view".equals(action) && Preview.supports(path)) {
+                Preview.open((DashboardActivity)host,disk,path);
+                return;
+            }
             int request = revision;
             worker.execute(() -> {
                 try {
@@ -405,8 +406,12 @@ final class StorageDesk {
                             " einschließlich aller enthaltenen Dateien und Unterordner löschen? Dies kann nicht rückgängig gemacht werden.")
                         .setNegativeButton("Abbrechen",null).setPositiveButton("Löschen",(d,w) -> {
                             if (revision == ticket && disk == place && active) {
-                                clearLocalClip(disk);
-                                mutate(() -> LocalFiles.remove(disk,selection));
+                                ((DashboardActivity)host).authorize("delete",ok->{
+                                    if(ok && revision==ticket && disk==place && active){
+                                        clearLocalClip(disk);
+                                        mutate(() -> LocalFiles.remove(disk,selection));
+                                    }
+                                });
                             }
                         }));
                 break;
@@ -497,7 +502,7 @@ final class StorageDesk {
                     String dest = exporting ? "/" : chosen.folder();
                     String label = exporting ? content.title() : devices.rootLabel(drive)+dest;
                     Runnable ask = () -> {
-                        if (screen == null || !active || closed || job != null || popup != null) return;
+                        if (screen == null || !active || closed || popup != null) return;
                         clip = selection;
                         signal(true,false);
                         confirm(target,dest,label);
@@ -509,19 +514,18 @@ final class StorageDesk {
     }
 
     public void copy(List<String> selection, boolean move) {
-        if (!active || place == null || selection.isEmpty() || job != null) return;
+        if (!active || place == null || selection.isEmpty()) return;
         clip = new Clip(place,drive.label(),selection,move,false);
         signal(true,false);
         reload();
     }
 
     public void paste() {
-        if (!active || place == null || clip == null || job != null) return;
+        if (!active || place == null || clip == null) return;
         confirm(place,current,devices.rootLabel(drive) + (current.equals("/") ? "" : current));
     }
 
     public void clear() {
-        if (job != null) return;
         boolean remote = clip != null && clip.remote();
         clip = null;
         signal(remote,false);
@@ -533,8 +537,11 @@ final class StorageDesk {
     }
 
     private void confirm(Transfer.Volume target, String path, String name) {
-        Clip selected = clip;
-        if (selected == null || job != null || !active) return;
+        confirm(target,path,name,clip,null);
+    }
+
+    private void confirm(Transfer.Volume target,String path,String name,Clip selected,String token) {
+        if (selected == null || !active) return;
         String action = selected.moving() ? "Verschieben" : "Kopieren";
         StringBuilder text = new StringBuilder(selected.title());
         if (selected.remote()) text.append(" · ").append(server);
@@ -553,80 +560,79 @@ final class StorageDesk {
         show(new AlertDialog.Builder(host).setTitle(action+"?").setMessage(text)
                 .setNegativeButton("Abbrechen",null)
                 .setPositiveButton(action,(d,w)->{
-                    if (clip == selected && job == null && active) begin(selected,target,path);
+                    if (!active || (token==null && clip!=selected)) return;
+                    if(token!=null && !((DashboardActivity)host).sharing(token)){
+                        toast("Anmeldung geändert. Bitte erneut teilen.");
+                        return;
+                    }
+                    if(!selected.moving())begin(selected,target,path);
+                    else ((DashboardActivity)host).authorize("move",ok->{
+                        if(ok && clip==selected && active)begin(selected,target,path);
+                    });
                 }));
     }
 
     private void begin(Clip selection, Transfer.Volume target, String path) {
         ++revision;
-        lastUpdate = 0;
-        lastPhase = null;
-        Transfer transfer = new Transfer(selection.origin(),target,this::progress);
-        job = transfer;
-        progressBar = new LinearLayout(host);
-        progressBar.setGravity(Gravity.CENTER_VERTICAL);
-        progressBar.setBackgroundColor(CARD);
-        int p = dp(host,12);
-        progressBar.setPadding(p,p,p,p);
-        progressText = label(host,"Auswahl prüfen …",14,TEXT,true);
-        progressText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        progressBar.addView(progressText,new LinearLayout.LayoutParams(0,-2,1));
-        progressBar.addView(button(host,"Abbrechen",SURFACE,transfer::cancel));
-        FrameLayout back = new FrameLayout(host);
-        back.setBackgroundColor(0x70000000);
-        back.setClickable(true);
-        back.addView(progressBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
-        root.addView(back,new FrameLayout.LayoutParams(-1,-1));
-        host.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        worker.execute(() -> {
+        WebView startedOn=page;
+        TransferService.Job task=new TransferService.Job(selection.title()+" → "+(target instanceof NasDisk?"NAS":target.id()),
+                selection.origin(),selection.paths(),target,path,selection.moving(),success->{
+            if(closed || page!=startedOn)return;
+            signal(false,true);
+            if(screen!=null && active)reload();
+            changed.run();
+        });
+        if(!TransferService.submit(host,task))return;
+        if(clip==selection)clip=null;
+        signal(selection.remote(),false);
+        if(screen!=null)reload();
+        ui.post(()->{if(active && !closed && !BuildConfig.PREVIEW)TransferService.show(host);});
+    }
+
+    void share(Intent share, String origin, String token, boolean owner) {
+        if (!active || closed || popup!=null) return;
+        worker.execute(()->{
             try {
-                Transfer.Result result = transfer.run(selection.paths(),path,selection.moving());
-                String files = result.files()+(result.files()==1 ? " Datei" : " Dateien");
-                String folders = result.folders()+" Ordner";
-                String items = result.folders()==0 ? files : result.files()==0 ? folders : files+" und "+folders;
-                String message = items+(selection.moving() ? " verschoben." : " kopiert.");
-                if (result.renamed() > 0) message += " Beide Versionen wurden behalten.";
-                String done = message;
-                ui.post(() -> finish(transfer,back,done,true));
-            } catch (IOException | RuntimeException e) {
-                String reason = transfer.stopped() ? "Übertragung abgebrochen." :
-                        e instanceof Transfer.Failure ? e.getMessage() :
-                        "Übertragung unvollständig. Prüfe Verbindung, Speicher und Berechtigungen.";
-                ui.post(() -> finish(transfer,back,reason,false));
-            }
+                LocalFiles.Picked content=LocalFiles.pick(host,"importFiles",share);
+                NasDisk nas=new NasDisk(origin,token,owner);
+                ui.post(()->{
+                    if(!closed && active && origin.equals(((DashboardActivity)host).origin()))
+                        destination(nas,origin,token,"/DATA",new Clip(content.volume(),"Android",content.paths(),false,false));
+                });
+            }catch(IOException|RuntimeException error){ui.post(()->toast("Die geteilten Dateien sind nicht verfügbar."));}
         });
     }
 
-    private void progress(String phase, int files, long bytes, long total) {
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastUpdate < 400 && phase.equals(lastPhase)) return;
-        lastUpdate = now;
-        lastPhase = phase;
-        String text = phase+" · "+files+" geprüft\n"+Formatter.formatShortFileSize(host,bytes)+
-                (total > 0 ? " / "+Formatter.formatShortFileSize(host,total) : "");
-        ui.post(() -> { if (!closed && job != null) progressText.setText(text); });
-    }
-
-    private void finish(Transfer transfer, FrameLayout mask, String message, boolean success) {
-        if (closed || job != transfer) return;
-        job = null;
-        root.removeView(mask);
-        host.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        boolean remote = clip != null && clip.remote();
-        if (success || remote || transfer.stopped() || (clip != null && clip.moving())) clip = null;
-        signal(remote, true);
-        if (page == null) nas();
-        else reload();
-        toast(message);
-        changed.run();
+    private void destination(NasDisk disk,String origin,String token,String folder,Clip incoming) {
+        if(closed || !active || !origin.equals(((DashboardActivity)host).origin())
+                || !((DashboardActivity)host).sharing(token))return;
+        worker.execute(()->{
+            try {
+                List<String> dirs=new ArrayList<>();
+                if(!folder.equals("/DATA"))dirs.add("↑");
+                for(Transfer.Item item:disk.children(folder))if(item.folder())dirs.add(item.name());
+                ui.post(()->{
+                    if(closed || !active || !origin.equals(((DashboardActivity)host).origin())
+                            || !((DashboardActivity)host).sharing(token))return;
+                    show(new AlertDialog.Builder(host).setTitle("Teilen · "+origin+"\n"+displayPath(folder))
+                        .setItems(dirs.toArray(new String[0]),(d,n)->{
+                            try { destination(disk,origin,token,n==0&&!folder.equals("/DATA")?Transfer.parent(folder):
+                                    Transfer.child(folder,dirs.get(n)),incoming); }
+                            catch(IOException ex){toast("Ungültiges Ziel.");}
+                        }).setNegativeButton("Abbrechen",null)
+                        .setPositiveButton("Hier speichern",(d,n)->ui.post(()->{
+                            if(!active || closed || !origin.equals(((DashboardActivity)host).origin()))return;
+                            confirm(disk,folder,origin+folder.substring(1),incoming,token);
+                        })));
+                });
+            }catch(IOException|RuntimeException e){ui.post(()->toast("NAS-Ordner nicht lesbar. Bitte Anmeldung und Zugriff prüfen."));}
+        });
     }
 
     void leaving(WebView leaving) {
         if (page != leaving) return;
-        if (job == null) {
-            if (popup != null) popup.dismiss();
-            nas();
-        }
+        if (popup != null) popup.dismiss();
+        nas();
         clip = null;
         page = null;
         port = null;
@@ -638,8 +644,6 @@ final class StorageDesk {
         if (screen != null) { root.removeView(screen); screen.dispose(); screen = null; }
         host.unregisterReceiver(mounts);
         ui.removeCallbacksAndMessages(null);
-        Transfer run = job;
-        if (run != null) run.cancel();
         worker.shutdownNow();
         clip = null;
         port = null;

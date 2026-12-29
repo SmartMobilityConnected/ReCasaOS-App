@@ -109,8 +109,23 @@ final class Transfer {
         return text.toString();
     }
 
+    private volatile boolean paused;
+    boolean paused() { return paused; }
+    synchronized void pause(boolean value) {
+        paused = value;
+        notifyAll();
+    }
+    private synchronized void checkpoint() throws InterruptedIOException {
+        while(paused && !stopped.get()) {
+            try { wait(); }
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+        }
+        check(stopped);
+    }
+
     void cancel() {
         stopped.set(true);
+        pause(false);
         from.cancel();
         if (from != to) to.cancel();
     }
@@ -122,7 +137,7 @@ final class Transfer {
     boolean stopped() { return stopped.get(); }
 
     private void update(String title) throws InterruptedIOException {
-        check(stopped);
+        checkpoint();
         progress.report(title, files, copied, unknown ? -1 : planned);
     }
 
@@ -273,7 +288,7 @@ final class Transfer {
         // inside a directory must never be swallowed by a recursive delete.
         Map<String,Receipt> verified = new HashMap<>();
         for (Receipt receipt : copies) {
-            check(stopped);
+            checkpoint();
             Item item = receipt.step().source();
             if (!receipt.hash().equals(from.digest(item.path(), receipt.size(), stopped)))
                 throw new Transfer.Failure("Ein Original wurde geändert. Die Quelle bleibt erhalten.");
@@ -288,7 +303,7 @@ final class Transfer {
         Set<String> full = new HashSet<>();
         for (Step s : work) if (s.source().folder()) full.add(s.source().path());
         for (Map.Entry<String,List<Item>> group : expected.entrySet()) {
-            check(stopped);
+            checkpoint();
             Map<String,Item> current = index(full.contains(group.getKey())
                     ? from.completeDirectory(group.getKey()) : from.children(group.getKey()));
             if (full.contains(group.getKey()) && current.size() != group.getValue().size())
@@ -299,7 +314,7 @@ final class Transfer {
         }
         update("Verschieben");
         for (int i = work.size() - 1; i >= 0; i--) {
-            check(stopped);
+            checkpoint();
             Item item = work.get(i).source();
             if (item.folder()) {
                 if (!from.completeDirectory(item.path()).isEmpty())
@@ -311,7 +326,7 @@ final class Transfer {
                 if (!copy.hash().equals(to.digest(copy.step().target(),copy.size(),stopped)))
                     throw new Failure("Das Ziel wurde geändert. Das zugehörige Original bleibt erhalten.");
             }
-            check(stopped);
+            checkpoint();
             from.remove(item);
         }
     }

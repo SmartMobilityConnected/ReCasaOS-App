@@ -6,4 +6,11 @@
     <string name="connecting">Verbinde mit ReCasaOS …</string>
     <string name="certificate_other">Dasselbe Zertifikat auch für %1$s verwenden</string>
     <string name="certificate_verified">Der Fingerabdruck stimmt überein.</string>
+    <string name="preview_loading">Vorschau wird geladen …</string>
+    <string name="preview_error">Keine Vorschau möglich. Format, Verbindung und Speicher prüfen.</string>
+    <string name="previous_page">Zurück</string>
+    <string name="next_page">Weiter</string>
+    <string name="preview_play">Wiedergabe</string>
+    <string name="cancel_transfer">Abbrechen</string>
+    <string name="transfer_progress">%1$s\n%2$s</string>
 </resources>

@@ -42,11 +42,18 @@ async function run() {
         current.data.role = 'user'
         return route.fulfill({json:current})
       }
+      if (rel === 'v1/sys/weather') {
+        return route.fulfill({json:{success:200,data:{
+          enabled:true,place:{name:'Musterhausen',region:'Nordrhein-Westfalen',country:'Deutschland'},units:'metric',
+          forecast:{current:{temperature:6,humidity:72,wind:19,code:3,day:true},
+            days:Array.from({length:5},(_,i)=>({date:'2026-12-2'+(i+1),code:3,min:1,max:10,rain:100}))}
+        }}})
+      }
       if (rel === 'v1/sys/utilization') {
         const now = (await (await fetch(origin+'/v1/sys/utilization')).json())
         readings++
         now.data.net = [{name:'eth0',default:true,time:1000+readings*3,
-          bytesRecv:readings*3*1048576,bytesSent:readings*3*262144}]
+          bytesRecv:readings*3*1048576,bytesSent:readings*1265}]
         return route.fulfill({json:now})
       }
       if (rel === 'v1/users/login' && request.method()==='POST') {
@@ -69,6 +76,9 @@ async function run() {
       const app = channel.port2
       app.onmessage = ({data})=>{
         const msg = JSON.parse(data)
+        if(msg.type==='session')window.testSession=!!(msg.files && msg.token && msg.owner)
+        if(msg.type==='sample')window.testSample=msg.values
+        if(msg.type==='approve')app.postMessage(JSON.stringify({type:'approval',id:msg.id,allowed:false}))
         const phase = {checkUpdate:'available',downloadUpdate:'loading',cancelUpdate:'available',installUpdate:'ready'}[msg.type]
         if (phase) {
           window.testUpdateAction = msg
@@ -142,7 +152,25 @@ async function run() {
       assert(readings >= 2)
       const speed = await network.innerText()
       assert.match(speed,/1\s*MB\/s/)
-      assert.match(speed,/256\s*KB\/s/)
+      assert.match(speed,/421[.,]67\s*Bytes\/s/)
+      assert(!speed.includes('66666'))
+      await page.waitForFunction(()=>window.testSession && window.testSample)
+      assert.equal(await page.evaluate(()=>phoneSettings.approve('shutdown')),false)
+      for (const width of [320,384]) {
+        await page.setViewportSize({width,height:777})
+        await page.locator('.weather-now:visible').first().tap()
+        const popup = page.locator('.weather-widget .dropdown-menu:visible').first()
+        await popup.waitFor()
+        await page.waitForTimeout(360)
+        assert.equal(await popup.locator('[data-weather-day]').count(),5)
+        const box = await popup.boundingBox()
+        assert(box.x>=0 && box.x+box.width<=width+1 && box.y+box.height<=778,JSON.stringify(box))
+        assert(await popup.evaluate(menu=>menu.scrollWidth<=menu.clientWidth+1))
+        await snapshot('weather-'+width)
+        await page.locator('.weather-now:visible').first().tap()
+        await popup.waitFor({state:'hidden'})
+      }
+      console.log('Widget metrics, session, denied approval and weather bounds at 320/384 passed')
       console.log('Admin without live socket receives measured RX and TX rates')
       await snapshot('home')
       await page.tap('[data-phone-tab=appstore]')
@@ -164,7 +192,8 @@ async function run() {
       await page.waitForSelector('.app-panel.modal',{state:'hidden'})
       await page.tap('[data-phone-tab=files]')
       await page.waitForSelector('.file-panel .modal-close-container div.close-button')
-      assert.equal(await page.locator('.phone-volumes button').count(),2)
+      assert.equal(await page.locator('.phone-volumes:visible').count(),0)
+      assert.equal(await page.locator('.mounted-section [data-device=phone]').count(),1)
       assert.equal(await page.locator('.phone-volumes [data-device=phone]').innerText(),'Handyspeicher')
       await page.waitForTimeout(600)
       await snapshot('files')

@@ -34,6 +34,7 @@ export default {
     this.$store.commit('SET_IS_VIEW_GRID', localStorage.getItem('device-grid') !== 'false')
   },
   mounted() {
+    this.isSideBarOpen = !this.isMobile
     window.phoneDisk.onmessage = ({data}) => this.receiveDevice(JSON.parse(data))
     this.deviceCommand('ready')
   },
@@ -46,7 +47,8 @@ export default {
     receiveDevice(data) {
       if (data.type === 'back') {
         const menu = document.querySelector('.dropdown.is-active .dropdown-trigger')
-        if (menu) menu.click()
+        if (this.isSideBarOpen) this.isSideBarOpen = false
+        else if (menu) menu.click()
         else if (document.querySelector('[data-path-edit]') && document.activeElement?.tagName === 'INPUT') document.activeElement.blur()
         else if (this.selectedArray.length) this.clearSelection()
         else this.deviceCommand('up')

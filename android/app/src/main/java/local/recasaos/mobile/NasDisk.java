@@ -216,7 +216,15 @@ final class NasDisk implements Transfer.Volume {
     }
 
     @Override public void put(String path, InputStream from, long length) throws IOException {
-        if (length < 0) throw new Transfer.Failure("Die Dateigröße konnte nicht bestimmt werden.");
+        if (length < 0) {
+            // A share provider may expose a non-seekable stream without a length.
+            java.io.File spool=java.io.File.createTempFile("share-", ".part");
+            try {
+                try(java.io.OutputStream out=new java.io.FileOutputStream(spool)){Transfer.stream(from,out);}
+                try(InputStream input=new java.io.FileInputStream(spool)){put(path,input,spool.length());}
+            } finally {spool.delete();}
+            return;
+        }
         String dir = Transfer.parent(Transfer.path(path));
         String identifier = UUID.randomUUID().toString();
         String temp = "recasa-" + identifier + ".part";

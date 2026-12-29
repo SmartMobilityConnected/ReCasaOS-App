@@ -1,8 +1,8 @@
 <!-- Shared storage strip. The NAS receives no device directory entries. -->
 <template>
-  <div v-if="volumes.length" class="phone-places" aria-label="Speicherorte">
+  <div v-if="sidebar && volumes.length" aria-label="Speicherorte">
     <div class="phone-volumes">
-      <button type="button" :aria-current="!$device ? 'location' : null" @click="nas">
+      <button v-if="$device" type="button" :aria-current="!$device ? 'location' : null" @click="nas">
         <b-icon icon="nas" /><span>NAS</span>
       </button>
       <button v-for="disk in volumes" :key="disk.id" type="button" :data-device="disk.id"
@@ -10,6 +10,15 @@
         <b-icon :icon="disk.removable ? 'sd' : 'cellphone'" /><span>{{ disk.label }}</span>
       </button>
     </div>
+    <template v-if="$device">
+      <button class="phone-dir" @click="panel.isSideBarOpen=false;panel.getFileList('/')"><b-icon icon="home-outline" /> {{ panel.device.root }}</button>
+      <button class="phone-dir" @click="panel.isSideBarOpen=false;panel.reload()"><b-icon icon="refresh" /> {{ $t('Refresh') }}</button>
+      <button class="phone-dir" @click="panel.isSideBarOpen=false;panel.deviceCommand('access')"><b-icon icon="folder-key-outline" /> Speicherzugriff</button>
+      <button class="phone-dir" v-for="star in $store.state.shortcutData" :key="star.path" @click="panel.isSideBarOpen=false;panel.openStar(star)"><b-icon icon="star" /> {{ star.name }}</button>
+    </template>
+    <button class="phone-dir" @click="manager"><b-icon icon="swap-vertical" /> Übertragungen</button>
+  </div>
+  <div v-else-if="!sidebar && (panel.device?.count || count)" class="phone-places">
     <div v-if="panel.device?.count" class="phone-paste">
       <span>{{ panel.device.count }} {{ panel.device.count === 1 ? 'Element' : 'Elemente' }} {{ panel.device.moving ? 'verschieben' : 'kopieren' }}</span>
       <button type="button" class="phone-clear" aria-label="Auswahl aufheben" @click="panel.deviceCommand('clear')"><b-icon icon="close" /></button>
@@ -28,6 +37,7 @@ import events from '@/events/events'
 const phone = window.phoneSettings
 export default {
   name:'PhoneLocations',
+  props:{sidebar:Boolean},
   inject:['filePanel'],
   data() { return {drives:[], count:0, moving:false} },
   computed: {
@@ -41,6 +51,7 @@ export default {
   mounted() {
     if (this.$device) return
     this.unsubscribe = phone.subscribe(state => { this.drives = state?.devices || [] })
+    if(this.sidebar) return
     phone.locationUpdate = this.update
     this.request('state')
   },
@@ -49,6 +60,11 @@ export default {
     if (phone.locationUpdate === this.update) phone.locationUpdate = null
   },
   methods: {
+    manager() {
+      if(this.panel.isMobile) this.panel.isSideBarOpen=false
+      if(this.$device) this.panel.deviceCommand('manager')
+      else phone.send({type:'manager'})
+    },
     nas() {
       if (this.$device) return this.panel.deviceCommand('nas')
       if (this.panel.isMobile) this.$EventBus.$emit(events.SHOW_FILES_SIDEBAR)
@@ -65,6 +81,7 @@ export default {
     },
     clear() { this.request('clear') },
     open(id) {
+      if(this.panel.isMobile) this.panel.isSideBarOpen=false
       if (this.$device) return this.panel.device.id === id ? this.panel.reload() : this.panel.deviceCommand('disk', {id})
       const plan = this.operation
       const paths = ['move','copy'].includes(plan?.type) ? plan.item.map(item=>item.from) : []
@@ -89,22 +106,16 @@ export default {
   background:var(--casa-surface-head); font-family:inherit;
 }
 .phone-volumes, .phone-paste { display:flex; align-items:center; gap:4px; }
-.phone-volumes { border-radius:14px; padding:3px; background:var(--casa-surface); overflow-x:auto; }
-.phone-volumes button, .phone-paste .phone-clear {
-  display:flex; align-items:center; justify-content:center; min-height:38px; gap:5px;
-  color:var(--casa-text-secondary); border:0; background:transparent; cursor:pointer;
-  font:inherit; font-size:.8rem; font-weight:550; white-space:nowrap; padding:0 10px;
+.phone-volumes { flex-direction:column; align-items:stretch; }
+.phone-volumes button, .mounted-section .phone-dir, .phone-paste .phone-clear {
+  display:flex; align-items:center; gap:12px; min-height:46px; background:transparent;
+  border:0; color:inherit; border-radius:6px; font:inherit; padding:6px 12px; cursor:pointer;
 }
-.phone-volumes button { flex:1 0 auto; border-radius:11px; }
-.phone-volumes button[aria-current] { color:white; background:var(--casa-accent); }
-.phone-volumes .icon, .phone-paste .phone-clear .icon { font-size:18px; width:18px; }
-.phone-paste { padding-top:6px; font-size:.85rem; }
+.mounted-section .phone-dir { width:100%; overflow-wrap:anywhere; }
+.phone-volumes button[aria-current] { background:color-mix(in srgb,var(--casa-accent) 25%,transparent); }
+.phone-volumes .icon, .mounted-section .phone-dir .icon { color:var(--casa-accent); font-size:21px; }
+.phone-paste { font-size:.85rem; }
 .phone-paste > span:first-child { flex:1; text-align:left; }
-@media(max-width:370px) {
-  .file-panel .phone-places { padding-inline:6px; }
-  .phone-volumes button { padding:0 5px; font-size:.76rem; gap:3px; }
-  .phone-volumes button:first-child .icon { display:none; }
-}
 @media (max-width: 768px) {
   .file-panel .uploader-example > .modal-card-head { height:auto; flex:none; gap:5px 1px; }
   .file-panel .uploader-example > .modal-card-head > .is-flex:not(#bread-container) {

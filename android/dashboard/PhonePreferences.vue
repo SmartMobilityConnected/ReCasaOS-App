@@ -21,8 +21,21 @@
         :class="{ 'is-out': out('phoneShortcut') }">
         <b-icon icon="storefront-outline" /><span>App-Store in der Fußleiste</span>
         <input type="checkbox" role="switch" name="shortcut" :checked="state?.shortcut"
-          :disabled="!state || saving" @change="changeLayout({shortcut:$event.target.checked})">
+          :disabled="!state || saving" @change="toggleTab('appstore')">
       </label>
+      <div class="_row phone-row" :class="{'is-out':out('phoneOrder')}">
+        <div class="phone-line"><b-icon icon="dock-bottom" /><span>Navigation anpassen</span></div>
+        <div v-for="(key,index) in navList" :key="key" class="phone-line phone-nav">
+          <label><input type="checkbox" :checked="nav.includes(key)" :disabled="saving || key==='settings'"
+            @change="toggleTab(key)"> {{ navNames[key] }}</label>
+          <button type="button" aria-label="Nach oben" :disabled="saving || !index || !nav.includes(key)" @click="shift(index,-1)">↑</button>
+          <button type="button" aria-label="Nach unten" :disabled="saving || index>=nav.length-1" @click="shift(index,1)">↓</button>
+        </div>
+        <button type="button" class="button is-small is-rounded" @click="changeLayout({tabs:Object.keys(navNames),shortcut:true})">Zurücksetzen</button>
+      </div>
+      <button class="_row phone-row phone-line" :class="{'is-out':out('phoneOrder')}" @click="command('widgets')">
+        <b-icon icon="widgets-outline"/><span>Android-Widgets<small>System und Netzwerk auf dem Startbildschirm</small></span><b-icon icon="chevron-right"/>
+      </button>
     </div>
     <div v-else-if="kind === 'updates'" class="_settings-section">
       <div class="_row phone-row phone-update" :class="{ 'is-out': out('phoneUpdate') }">
@@ -44,6 +57,12 @@
       </div>
     </div>
     <div v-else-if="kind === 'lock'" class="_settings-section">
+      <button type="button" class="_row phone-row phone-line" :class="{'is-out':out('phoneLock')}" @click="command('guard')">
+        <b-icon icon="fingerprint"/><span>Kritische Aktionen<small>Biometrie · {{ state?.guard ? 'Aktiv' : 'Aus' }}</small></span><b-icon icon="chevron-right"/>
+      </button>
+      <button type="button" class="_row phone-row phone-line" :class="{'is-out':out('phoneLock')}" @click="command('documents')">
+        <b-icon icon="folder-outline"/><span>Android-Dateizugriff<small>{{ state?.documents ? 'Aktiv' : 'Aus' }} · Dateien in anderen Apps öffnen und speichern</small></span><b-icon icon="chevron-right"/>
+      </button>
       <button type="button" class="_row phone-row phone-line phone-lock"
         :class="{ 'is-out': out('phoneLock') }" :disabled="!state" @click="command('lockSettings')">
         <b-icon icon="lock-outline" />
@@ -55,6 +74,12 @@
       </button>
     </div>
     <div v-else class="_settings-section">
+      <button type="button" class="_row phone-row phone-line" :class="{'is-out':out('phoneConnection')}" @click="command('servers')">
+        <b-icon icon="server"/><span>NAS verwalten<small>{{ state?.serverName || 'Server hinzufügen oder wechseln' }}</small></span><b-icon icon="chevron-right"/>
+      </button>
+      <button v-if="!login" type="button" class="_row phone-row phone-line" :class="{'is-out':out('phoneConnection')}" @click="command('manager')">
+        <b-icon icon="swap-vertical"/><span>Übertragungen</span><b-icon icon="chevron-right"/>
+      </button>
       <form class="phone-connect" :class="{ 'is-out': out('phoneConnection') }" novalidate @submit.prevent="save">
         <div class="phone-row">
           <div class="phone-line">
@@ -117,11 +142,14 @@ export default {
     return {
       state: null, error: '', saving: false, saved: false, grid: false,
       wifi: '', mobile: '', mode: 'auto', fallback: false,
+      navNames:{home:'Start',apps:'Apps',files:'Dateien',appstore:'App-Store',settings:'Einstellungen'},
       sizes: {small:'Klein',normal:'Standard',large:'Groß'},
       modes: {auto:'Automatisch',wifi:'WLAN',mobile:'Mobil'},
     }
   },
   computed: {
+    nav() { return (this.state?.tabs || Object.keys(this.navNames)).filter(k=> k!=='appstore'||this.state?.shortcut) },
+    navList() { return [...this.nav,...Object.keys(this.navNames).filter(k=>!this.nav.includes(k))] },
     update() { return this.state?.update || {} },
     updateText() {
       const { phase, version, percent, message, personal } = this.update
@@ -180,6 +208,15 @@ export default {
   },
   beforeUnmount() { this.unsubscribe?.() },
   methods: {
+    shift(i,d) {
+      const tabs=[...this.nav]
+      tabs.splice(i+d,0,...tabs.splice(i,1))
+      this.changeLayout({tabs})
+    },
+    toggleTab(key) {
+      const tabs=this.nav.includes(key)?this.nav.filter(k=>k!==key):[...this.nav,key]
+      this.changeLayout({tabs,shortcut:tabs.includes('appstore')})
+    },
     out(id) { return this.matches && !this.matches.has(id) },
     arrange() { phone.arrange() },
     command(type) { phone.send({type}) },

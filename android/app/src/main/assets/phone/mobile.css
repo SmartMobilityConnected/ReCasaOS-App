@@ -183,3 +183,18 @@ html[data-phone-cert-blocked] #phone-offline div:last-child { flex-wrap:wrap; ga
   .phone-login { top:4px; right:6px; font-size:0; width:44px !important; padding:0 !important; }
   .phone-login .icon { font-size:22px; }
 }
+
+/* Anchor the compact forecast to the viewport on phones, not the right
+   edge of the small button in the middle of the dashboard. */
+@media(max-width: 700px) {
+  html body .weather-widget .dropdown-menu {
+    position:fixed !important; inset: auto 12px auto 12px !important;
+    top:var(--forecast-top, 110px) !important; width:auto !important;
+    min-width:0; max-height:calc(100dvh - var(--forecast-top,110px) - 16px); overflow:auto;
+  }
+  html body .weather-widget .weather-card { width:100%; padding:14px; overflow-wrap:anywhere; }
+}
+
+.phone-nav label { flex:1; text-align:left }
+.phone-nav button { background:transparent; color:inherit; border:0; font-size:1.2rem; width:42px; height:42px }
+.phone-nav button:disabled { opacity:.22 }

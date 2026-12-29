@@ -97,10 +97,10 @@ def integrate_settings():
           ('export const SETTINGS_ROWS = [', """export const SETTINGS_ROWS = [
     { id:'phoneUpdate', category:'updates', label:'ReCasaOS für Android', keywords:'app aktualisierungen aktualisieren github update installieren beta herunterladen version' },
     { id:'phoneTiles', category:'display', label:'Kachelgröße', keywords:'kacheln größe groesse klein standard groß startseite app dashboard' },
-    { id:'phoneOrder', category:'display', label:'Kacheln anordnen', keywords:'anordnung reihenfolge verschieben sortieren startseite favoriten app' },
+    { id:'phoneOrder', category:'display', label:'Kacheln anordnen', keywords:'navigation widget android fußleiste anordnung reihenfolge verschieben sortieren startseite favoriten app' },
     { id:'phoneShortcut', category:'display', label:'App-Store in der Fußleiste', keywords:'store appstore app store tab leiste menü unten' },
-    { id:'phoneConnection', category:'connection', label:'Verbindung', keywords:'netz netzwahl wlan wifi wi-fi mobil mobile daten mobilfunk serveradresse adresse tailscale vpn automatisch ausweichadresse heimnetz unterwegs' },
-    { id:'phoneLock', category:'accounts', label:'Kennwortsperre', keywords:'app sperre passwort kennwort biometrie biometrisch sicherheit fingerprint fingerabdruck gesicht sperrfrist sofort entsperren' },
+    { id:'phoneConnection', category:'connection', label:'Verbindung', keywords:'server profil übertragungen nas netz netzwahl wlan wifi wi-fi mobil mobile daten mobilfunk serveradresse adresse tailscale vpn automatisch ausweichadresse heimnetz unterwegs' },
+    { id:'phoneLock', category:'accounts', label:'Kennwortsperre', keywords:'dateizugriff android kritisch löschen biometrie app sperre passwort kennwort biometrie biometrisch sicherheit fingerprint fingerabdruck gesicht sperrfrist sofort entsperren' },
     { id:'phoneNow', category:'accounts', label:'Jetzt sperren', keywords:'app sperre sofort' },"""))
     # Insert in the real categories. The original owner-only blocks stay intact
     # inside their canWrite guard, even when a read-only account uses a local lock.
@@ -221,6 +221,15 @@ def build():
         ('\n\t\twidgetsForApp(item) {', '''\n\t\topenPhoneOrder() { window.phoneSettings.arrange() },
         widgetsForApp(item) {'''))
     adapt('src/components/dashboard/BetaTabBar.vue',
+        ("return { current: 'home' }", "return { current: 'home', order:null }"),
+        ('\tcomputed: {', '''    mounted() { this.stopOrder = window.phoneSettings.subscribe(p => { this.order = p?.tabs }) },
+    beforeUnmount() { this.stopOrder?.() },
+    computed: {'''),
+        ("return [", "const items = ["),
+        ("|| this.$store.getters.canReadModule('files'))", """|| this.$store.getters.canReadModule('files'))
+            if (!this.order) return items
+            const ordered = this.order.map(k => items.find(i=>i.key===k)).filter(Boolean)
+            return ordered.length ? ordered : items"""),
         (':key="tab.key"', ':key="tab.key" :data-phone-tab="tab.key"'),
         ("label: this.$t('Home')", "label: 'Start'"),
         ("{ key: 'settings', label:", """{ key: 'appstore', label: this.$t('App Store'), icon: ['M4 4h16l2 6c0 3-4 4-5 1-1 3-4 3-5 0-1 3-4 3-5 0-1 3-5 2-5-1zM4 13v7h16v-7M10 20v-5h4v5'], go: () => document.querySelector('[data-phone-store]')?.click() },
@@ -268,6 +277,11 @@ def build():
                 intervalMs: this.canWrite ? 3000 : UTILIZATION_POLL_MS,
             })"""))
     adapt('src/components/dashboard/HealthStrip.vue',
+        ("this.renderSize(this.speed.down)", "this.renderSize(Number(this.speed.down.toFixed(2)))"),
+        ("this.renderSize(this.speed.up)", "this.renderSize(Number(this.speed.up.toFixed(2)))"),
+        ('this.rateWindow = createRates()', '''this.rateWindow = createRates()
+            this.$watch(() => [this.cpu.percent,this.mem.usedPercent,this.disk.used,this.disk.size,this.cpu.temperature,this.speed?.down,this.speed?.up],
+              values => window.phoneSettings.metrics(values), {immediate:true})'''),
         ("this.follow(JSON.parse(data.sys_net))", """const sample = typeof data.sys_net === 'string' ? JSON.parse(data.sys_net) : data.sys_net
             if (sample?.length) {
                 this.follow(sample)
@@ -282,8 +296,17 @@ def build():
                 if (lag >= 0 && lag < 60) return
             }
             this.rates = this.rateWindow(sample)"""))
+    adapt('src/service/sys.js',
+        ('power(data) {', '''async power(data) {
+        if (!await window.phoneSettings.approve(data === 'off' || data === 'shutdown' ? 'shutdown' : 'restart')) throw new Error('Abgebrochen')'''))
+    adapt('src/service/file.js',
+        ('deleteTrash(items) {', '''async deleteTrash(items) {
+            if (!await window.phoneSettings.approve('delete')) throw new Error('Abgebrochen')'''),
+        ('emptyTrash() {', '''async emptyTrash() {
+            if (!await window.phoneSettings.approve('delete')) throw new Error('Abgebrochen')'''))
     add_component('PhoneBrowser.vue')
     adapt('src/main.js',
+        ("app.mount('#app')", "window.phoneSettings.bindStore(store)\n    app.mount('#app')"),
         ("import App from '@/App.vue'", "import App, {customIconConfig} from '@/App.vue'"),
         ("const app = createApp(App)", """const onDevice = location.origin === 'https://android-files.invalid'
 const app = createApp(onDevice ? defineAsyncComponent(() => import('@/components/settings/PhoneBrowser.vue')) : App)
@@ -344,22 +367,21 @@ app.config.globalProperties.$device = onDevice"""),
                f"window.phoneSettings.assignFolder(document.getElementById('{trigger}'), this.filePanel)"))
     add_component('PhoneLocations.vue')
     adapt('src/components/filebrowser/FilePanel.vue',
-        ('<b-sidebar ref="sidebar"', '<b-sidebar v-if="!$device" ref="sidebar"'),
+        ('<tree-list :auto-load=', '<tree-list v-if="!$device" :auto-load='),
+        ('<div v-if="!isAccount" class="mounted-section">','<div class="mounted-section">'),
+        ('<mount-action-button>', '<mount-action-button v-if="!isAccount && !$device">'),
+        ('<mount-list :auto-load=', '<mount-list v-if="!isAccount && !$device" :auto-load='),
+        ('</mount-list>', '</mount-list><PhoneLocations sidebar />'),
+        ('showDetailModal(item) {', '''showDetailModal(item) {
+            if (window.phoneSettings.preview(item.path)) return'''),
+
         ('''class="close-button" @click="$emit('close')"''', '''class="close-button" @click="$device ? deviceCommand('close') : $emit('close')"'''),
         ('<uploader ref="uploader"', '''<component :is="$device ? 'div' : 'uploader'" ref="uploader"'''),
         ('</uploader>', '</component>'),
         ('<uploader-unsupport>', '<uploader-unsupport v-if="!$device">'),
         ('<operation-status-bar>', '<operation-status-bar v-if="!$device">'),
         ('<div v-show="showUploadList"', '<div v-if="!$device" v-show="showUploadList"'),
-        ('<sidebar-menu-button>', '''<b-dropdown v-if="$device" :mobile-modal="false" class="mr-3" aria-role="menu">
-                    <template #trigger><button class="phone-dir" aria-label="Dateimenü"><b-icon icon="menu" /></button></template>
-                    <b-dropdown-item @click="getFileList('/')">{{ device.root }}</b-dropdown-item>
-                    <b-dropdown-item @click="reload">{{ $t('Refresh') }}</b-dropdown-item>
-                    <b-dropdown-item @click="deviceCommand('access')">Speicherzugriff</b-dropdown-item>
-                    <b-dropdown-item v-for="star in $store.state.shortcutData" :key="star.path" @click="openStar(star)">
-                        <b-icon icon="star" size="is-small" /> {{ star.name }}
-                    </b-dropdown-item>
-                </b-dropdown>
+        ('<sidebar-menu-button>', '''<button v-if="$device" class="phone-dir mr-3" aria-label="Dateimenü" @click="isSideBarOpen = true"><b-icon icon="menu" /></button>
                 <sidebar-menu-button v-else>'''),
         ('<NewTabButton :params=', '''<button v-if="$device" class="phone-dir mr-2" aria-label="In Android öffnen" @click="deviceCommand('directory')">
                         <b-icon icon="open-in-new" />
@@ -379,6 +401,8 @@ app.config.globalProperties.$device = onDevice"""),
         ('\n\tunmounted() {', '''\n\tunmounted() {
         if (window.phoneSettings.files === this) window.phoneSettings.files = null'''))
     adapt('src/mixins/mixin.js',
+        ("deleteItem(items, permanent = false) {", """async deleteItem(items, permanent = false) {
+            if (!await window.phoneSettings.approve('delete')) return"""),
         ("operate(type, items) {", """operate(type, items) {
             if (this.$device && this.filePanel) {
                 this.$refs.dropDown?.toggle()

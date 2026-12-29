@@ -50,6 +50,10 @@
     port = event.ports[0]
     port.onmessage = event => {
       const response = JSON.parse(event.data)
+      if (response.type === 'approval') {
+        approvals.get(response.id)?.(response.allowed === true)
+        return
+      }
       if (response.type === 'storage') { window.phoneSettings.locationUpdate?.(response); return }
       if (response.type === 'closeFiles') { document.querySelector('.file-panel div.close-button')?.click(); return }
       if (response.type === 'directory') { window.phoneSettings.directory?.(response); return }
@@ -61,6 +65,7 @@
       }
       if (response.type && response.type !== 'profile') return
       profile = response
+      session()
       html.dataset.tileSize = profile.size
       html.dataset.storeShortcut = profile.shortcut ? 'on' : 'off'
       changed()
@@ -168,7 +173,39 @@
     return nativeOpen(target === '_self' ? value : appUrl(value), target, features)
   }
 
+  const approvals = new Map()
+  let sequence = 0, store, sample, sent = 0
+  function session() {
+    if (!store || !profile) return
+    const token = store.state.access_token || ''
+    send({type:'session',token,files:!!store.getters.canReadModule?.('files'),owner:!!store.getters.canWrite})
+    if (sample && token) send({type:'sample',values:sample})
+  }
   window.phoneSettings = {
+    bindStore(source) {
+      store = source
+      source.watch(s => [s.access_token,source.getters.canReadModule?.('files'),source.getters.canWrite],session,{immediate:true,deep:true})
+    },
+    metrics(values) {
+      sample = values
+      if (store?.state.access_token && Date.now()-sent>1500) {
+        sent=Date.now()
+        send({type:'sample',values})
+      }
+    },
+    preview(path) {
+      return /\.(jpe?g|png|gif|webp|bmp|heic|mp4|m4v|webm|mkv|mov|mp3|aac|ogg|flac|wav|m4a|opus|pdf)$/i.test(path)
+        && send({type:'preview',path,token:store?.state.access_token})
+    },
+    approve(action) {
+      const id=++sequence
+      return new Promise(resolve=>{
+        const timer=setTimeout(()=>done(false),60000)
+        function done(allowed){ clearTimeout(timer); approvals.delete(id); resolve(allowed) }
+        approvals.set(id,done)
+        if (!send({type:'approve',action,id})) done(false)
+      })
+    },
     back, send, appUrl,
     loginError(err) {
       if (err?.response) return ''
@@ -209,3 +246,11 @@
     },
   }
 })()
+
+function forecastPosition() {
+  const button=document.querySelector('[data-weather] .weather-now')
+  if (button) document.documentElement.style.setProperty('--forecast-top',Math.max(4,button.getBoundingClientRect().bottom+6)+'px')
+}
+document.addEventListener('click',forecastPosition,true)
+window.addEventListener('resize',forecastPosition)
+document.addEventListener('scroll',forecastPosition,true)

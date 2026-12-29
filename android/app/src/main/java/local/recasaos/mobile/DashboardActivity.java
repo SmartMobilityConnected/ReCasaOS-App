@@ -28,7 +28,22 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     private Connections connections;
     private AppUpdates updates;
     private CertificateReview certificates;
+    private PhoneActions actions;
     private Pages pages;
+
+    AlertDialog dialog(AlertDialog.Builder builder) { return actions.dialog(builder); }
+    String origin(){return current;}
+    boolean sharing(String token){return actions.sameSession(token);}
+    boolean active(WebView view){return pages.active(view);}
+    void authorize(String action,java.util.function.Consumer<Boolean> result){actions.authorize(action,result);}
+    void selectServer(){connections.saved();publish(false);}
+    void receiveShare(Intent share,String token,boolean owner){ storage.share(share,current,token,owner); }
+
+    @Override protected void onNewIntent(Intent incoming) {
+        super.onNewIntent(incoming);
+        actions.intent(incoming);
+        if(!blocked())actions.resume();
+    }
     private Documents documents;
     private StorageDesk storage;
     private MediaPermissions media;
@@ -48,6 +63,8 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         setContentView(root);
         profile = new Profile(getSharedPreferences("phone", MODE_PRIVATE));
         ServerTrust.load(this);
+        actions=new PhoneActions(this,()->publish(false));
+        if(state==null)actions.intent(getIntent());
         lock = new AppLock(this, content, this::ready, this::onLockChanged);
         documents = new Documents(this, content);
         media = new MediaPermissions(this);
@@ -81,6 +98,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         pages.resume();
         documents.folders.resume();
         storage.resume();
+        actions.resume();
         if (!running) {
             running = true;
             connections.start();
@@ -110,7 +128,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
 
     private void handlePending() {
         if (pending == null || blocked() || pages.changing() || checking || confirmation != null
-                || storage.transferring() || storage.visible()) return;
+                || storage.visible()) return;
         Route route = pending;
         if (!route.reload() && route.origin().equals(current)) {
             pending = null;
@@ -123,7 +141,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         pages.needsConfirmation(route.explicit(), busy -> {
             checking = false;
             if (pending != route) { handlePending(); return; }
-            if (blocked() || storage.visible() || storage.transferring()) return;
+            if (blocked() || storage.visible()) return;
             if (!busy) { switchTo(route); return; }
             confirmation = new AlertDialog.Builder(this)
                     .setTitle(route.reload() ? "Ansicht neu laden?" : "Verbindung wechseln?")
@@ -148,6 +166,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         certificates.dismiss();
         pending = null;
         String old = current == null ? profile.lastServer() : current;
+        actions.reset();
         current = route.origin();
         mobile = route.mobile();
         pages.open(old, current, profile.paired());
@@ -178,6 +197,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
             data.put("certificateSaved", ServerTrust.stored(current) != null);
             data.put("reviewCertificate", status.equals("certificate") && ServerTrust.configurable(current));
             data.put("update", updates.state());
+            actions.publish(data);
             storage.publish(data);
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
         pages.publish(data);
@@ -192,7 +212,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
                 documents.receive(view, port, current, request);
                 return;
             }
-            if (!pages.active(view) || storage.visible() || storage.transferring()) return;
+            if (!pages.active(view) || storage.visible()) return;
             switch (type) {
                 case "settings":
                     if (data.length() > 8192) throw new IllegalArgumentException();
@@ -210,7 +230,10 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
                 case "cancelUpdate": updates.cancel(); break;
                 case "installUpdate": updates.install(); break;
                 case "lockSettings": lock.settings(); break;
-                case "lockNow": lock.lock(); break;
+                case "lockNow": actions.pause(); lock.lock(); break;
+                case "session": case "sample": case "approve": case "preview": case "documents":
+                case "servers": case "widgets": case "manager": case "guard":
+                    actions.handle(type,request,port,view); break;
                 case "directory": documents.folders.reply(view, port, request.getString("step")); break;
                 case "storage": storage.receive(view, port, current, request); break;
                 case "download": case "blob": documents.receive(view, port, current, request); break;
@@ -243,6 +266,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
 
     @Override protected void onStop() {
         certificates.dismiss();
+        actions.pause();
         storage.pause();
         documents.folders.pause();
         if (confirmation != null) { confirmation.dismiss(); confirmation = null; }
@@ -255,6 +279,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     @Override public void onDestroy() {
         closed = true;
         ui.removeCallbacksAndMessages(null);
+        NasDocuments.bind(this,null,null,false,null);
         if (running) connections.close();
         updates.close();
         certificates.close();

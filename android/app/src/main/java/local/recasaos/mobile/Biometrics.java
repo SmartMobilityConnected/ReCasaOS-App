@@ -44,8 +44,12 @@ final class Biometrics {
     }
 
     static void prepare() throws GeneralSecurityException {
+        prepare(KEY);
+    }
+
+    static void prepare(String alias) throws GeneralSecurityException {
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER);
-        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_ENCRYPT)
+        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(true);
@@ -64,9 +68,13 @@ final class Biometrics {
     }
 
     static Cipher operation() throws GeneralSecurityException, IOException {
+        return operation(KEY);
+    }
+
+    static Cipher operation(String alias) throws GeneralSecurityException, IOException {
         KeyStore store = KeyStore.getInstance(PROVIDER);
         store.load(null);
-        SecretKey key = (SecretKey) store.getKey(KEY, null);
+        SecretKey key = (SecretKey) store.getKey(alias, null);
         Cipher cipher = Cipher.getInstance(TRANSFORM);
         cipher.init(Cipher.ENCRYPT_MODE, key);
         return cipher;
@@ -83,10 +91,15 @@ final class Biometrics {
     }
 
     static void prompt(Activity activity, Cipher cipher, CancellationSignal cancellation, Consumer<Boolean> result) {
+        prompt(activity,cipher,cancellation,result,"ReCasaOS entsperren","Kennwort");
+    }
+
+    static void prompt(Activity activity, Cipher cipher, CancellationSignal cancellation, Consumer<Boolean> result,
+                       String title, String negative) {
         if (Build.VERSION.SDK_INT >= 28) {
             BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
-                    .setTitle("ReCasaOS entsperren")
-                    .setNegativeButton("Kennwort", activity.getMainExecutor(), (d, which) -> result.accept(false));
+                    .setTitle(title)
+                    .setNegativeButton(negative, activity.getMainExecutor(), (d, which) -> result.accept(false));
             if (Build.VERSION.SDK_INT >= 30)
                 builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG);
             builder.build().authenticate(new BiometricPrompt.CryptoObject(cipher), cancellation,

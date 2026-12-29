@@ -105,7 +105,13 @@ final class LocalFiles {
             List<Transfer.Item> result = new ArrayList<>();
             if (folder == null) {
                 if (!path.equals("/")) throw new IOException();
-                for (String file : paths.keySet()) result.add(new Transfer.Item(file,false,-1,null));
+                for (String file : paths.keySet()) {
+                    long size=-1;
+                    try(Cursor cursor=resolver.query(paths.get(file),new String[]{OpenableColumns.SIZE},null,null,null)) {
+                        if(cursor!=null && cursor.moveToFirst() && !cursor.isNull(0)) size=cursor.getLong(0);
+                    } catch(RuntimeException ignored) { /* Stream-only provider. */ }
+                    result.add(new Transfer.Item(file,false,size,null));
+                }
             } else if (path.equals("/")) {
                 result.add(new Transfer.Item(root,true,0,null));
             } else {

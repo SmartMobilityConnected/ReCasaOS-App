@@ -1,6 +1,6 @@
 # ReCasaOS for Android
 
-**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.4/ReCasaOS-1.0.1-beta.4.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.4)
+**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.5/ReCasaOS-1.0.1-beta.5.apk) · [GitHub release](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.5)
 
 Manage your ReCasaOS NAS from your phone. Check system health, install services from the App Store, change server settings and move files between your NAS and Android storage.
 
@@ -47,16 +47,25 @@ Checking is manual. No NAS credentials or server addresses are sent to GitHub. T
 
 | In the app | Available controls |
 | --- | --- |
-| Dashboard | Check system widgets including upload and download rates, resize and reorder tiles, organize favorites and show or hide the App Store shortcut. |
+| Dashboard | Check system widgets including upload and download rates, resize and reorder tiles, organize favorites and reorder or hide bottom navigation items in Display settings. Settings stays accessible. |
 | App Store | Browse the catalogue, review details and install apps. Close the store from its header or use Android Back. |
 | Files | Browse the NAS, phone storage and available SD cards. Copy or move files and folders, upload and download. |
 | Settings | Manage the server using the dashboard controls available to your account. Search settings to find mobile options alongside server options. |
 | Connection | Switch automatically between Wi-Fi and mobile data, choose a fixed address or enable fallback when Wi-Fi cannot reach the server. |
 | App lock | Set a local password, choose when the app locks and optionally enable biometric unlock on compatible devices. |
 
+### Android features
+
+- Under **Verbindung → NAS verwalten**, add named NAS profiles with separate Wi-Fi and mobile addresses. Login sessions belong to each origin. Removing a profile keeps its saved login.
+- Use **Anzeige → Android-Widgets** to add system or network widgets. They show the last dashboard reading and its timestamp. Tap to reopen the dashboard.
+- Under **Konten und Zugriff**, turn on **Kritische Aktionen** to require biometric confirmation for shutdown, restart, file deletion, emptying the trash and cross-storage moves. This controls actions in this app. Server permissions still apply.
+- Enable **Android-Dateizugriff** in the same category to expose DATA in the Android document picker. Open existing files or create new files and folders. New files upload on close. Access ends when the session changes or the process exits. With app lock enabled, background access is suspended.
+- Select files in another app and use **Share → ReCasaOS Beta**. Choose a destination under DATA and confirm the server and folder.
+- Open **Übertragungen** in the Files sidebar or Connection settings to pause, resume or cancel Android copy, move and share jobs. The foreground service can continue while you use other apps. Jobs and history are held in memory and do not survive process termination. The original dashboard uploader and server-side tasks retain their own controls.
+
 ### Files on your phone
 
-Open **Files** and switch between **NAS**, **Handyspeicher** (phone) and any mounted SD card. All three use the ReCasaOS file browser. Use the eye to show or hide dotfiles, the arrows to sort by name, size, type or modification date and the view button to switch between grid and list. Tap a file to open it with an Android app. Use the circles to select items, choose copy or move, switch to your destination and paste. Check the transfer summary before confirming.
+Open the **Files** sidebar and choose a location under **Standort**. Switch between **NAS**, **Handyspeicher** (phone) and any mounted SD card. All three use the ReCasaOS file browser. Use the eye to show or hide dotfiles, the arrows to sort by name, size, type or modification date and the view button to switch between grid and list. Tap an image, video, audio file or PDF to preview it in the app. Preview downloads the file into private cache first and needs sufficient free space and a compatible Android decoder. Use the circles to select items, choose copy or move, switch to your destination and paste. Check the transfer summary before confirming.
 
 Local folders are rendered on the device in an isolated copy of the bundled file browser. NAS services such as shared folders and the NAS recycle bin only apply to server files. Deleting a local item permanently removes it after confirmation.
 
