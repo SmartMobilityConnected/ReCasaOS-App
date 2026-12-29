@@ -15,7 +15,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -140,7 +139,7 @@ final class Connections {
     private static String probe(String origin) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(origin + "v1/users/status").openConnection();
+            conn = ServerTrust.open(origin + "v1/users/status");
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
             conn.setConnectTimeout(3200);

@@ -73,7 +73,7 @@ async function run() {
         app.postMessage(JSON.stringify(profile))
       }
       app.postMessage(JSON.stringify(profile))
-      window.setStatus = status => app.postMessage(JSON.stringify({...profile,status,saved:false}))
+      window.setStatus = (status,extra={}) => app.postMessage(JSON.stringify({...profile,...extra,status,saved:false}))
       window.updateState = (phase,message='') => {
         profile.update={phase,version:'1.0.1-beta.10',percent:42,message}
         app.postMessage(JSON.stringify({...profile,saved:false}))
@@ -93,7 +93,21 @@ async function run() {
         await page.tap('.phone-close')
       }
       await page.setViewportSize({width:384,height:777})
+      await page.evaluate(()=>setStatus('certificate',{reviewCertificate:true}))
+      await page.waitForSelector('#phone-offline button:has-text("Zertifikat prüfen")')
+      assert.equal(await page.locator('#login-page').count(),1)
+      assert(await page.locator('#login-page').isHidden())
+      assert.match(await page.evaluate(()=>phoneSettings.loginError({message:'Request aborted'})),/Zertifikat/)
+      await page.tap('#phone-offline button:has-text("Verbindung")')
+      await page.waitForSelector('#phone-settings[open] .phone-trust')
+      await page.tap('.phone-close')
+      assert(await page.locator('#phone-offline').isVisible())
       await page.evaluate(()=>setStatus('offline'))
+      await page.waitForSelector('#phone-offline button:has-text("Erneut versuchen")')
+      assert(await page.locator('#login-page').isVisible())
+      assert.match(await page.evaluate(()=>phoneSettings.loginError({code:'ECONNABORTED'})),/unterbrochen/)
+      assert.equal(await page.evaluate(()=>phoneSettings.loginError({response:{status:401}})),'')
+      assert.equal(logins,0)
       await page.tap('#phone-offline button:has-text("Verbindung")')
       const wifi = page.locator('input[name=wifi]')
       await wifi.fill('https://host.test/not-a-server')

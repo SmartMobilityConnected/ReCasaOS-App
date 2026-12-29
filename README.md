@@ -1,6 +1,6 @@
 # ReCasaOS for Android
 
-**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.2/ReCasaOS-1.0.1-beta.2.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.2)
+**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.3/ReCasaOS-1.0.1-beta.3.apk) · [Release notes and checksum](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.3)
 
 Manage your ReCasaOS NAS from your phone. Check system health, install services from the App Store, change server settings and move files between your NAS and Android storage.
 
@@ -21,11 +21,21 @@ The APK bundles the ReCasaOS dashboard and runs it inside Android System WebView
 3. Optionally add a second address under **Mobile Daten**. Leave it empty to use the same address everywhere. For Tailscale, connect the VPN on your phone first.
 4. Tap **Verbinden** and sign in to your server. To change addresses later, open **Einstellungen → Verbindung**. You can also reach the connection form from the login screen.
 
-Use HTTPS with a certificate trusted by Android. The app does not bypass certificate errors. Explicit HTTP addresses are supported, but traffic and login details travel unencrypted. Different server origins keep separate login sessions, so you may need to sign in once at each address.
+Use HTTPS. Explicit HTTP addresses send your login details and data unencrypted. Different server origins keep separate sessions, so you may need to sign in once at each address.
+
+### Self-signed NAS certificates
+
+Android-trusted certificates work without extra steps. If your NAS uses a self-signed HTTPS certificate, the app may show **Zertifikat nicht bestätigt** before sign-in.
+
+1. Tap **Zertifikat prüfen**. Get the SHA-256 fingerprint independently from your NAS or its administrator through a trusted channel.
+2. Compare all 64 characters. Cancel if you cannot verify the fingerprint or if any character differs. If the certificate covers both configured addresses, you can optionally select the second address too.
+3. Select **Der Fingerabdruck stimmt überein** and tap **Speichern**. The app saves the certificate locally for the selected addresses. Then sign in.
+
+The certificate must be valid and list the exact IP address or hostname in its subject alternative names. If it changes, verify the replacement independently. To remove an old approval for the active address, use **Verbindung → Gespeichertes Zertifikat → Entfernen**, then check the new fingerprint. A certificate issued by a private CA is a different case. Ask your administrator for a certificate chain trusted by Android.
 
 ## Update the Android app
 
-If you have Beta 1, download and install Beta 2 over it once. Keep the existing app installed to preserve your settings. Future updates are available under **Einstellungen → Aktualisierungen → Android-App**.
+If you use Beta 1 or cannot sign in to Beta 2, download the APK above and install it over the existing app to preserve your settings. After sign-in, you can update from **Einstellungen → Aktualisierungen → Android-App**.
 
 1. Tap **Auf GitHub prüfen** to look for newer releases, including betas.
 2. Tap **Update herunterladen**. The app downloads the APK from GitHub and checks its SHA-256 digest, package name, version and signing certificate.
@@ -68,6 +78,17 @@ This runs local Java and JavaScript checks, assembles the dashboard and verifies
 ```sh
 python -B android/dashboard/prepare.py
 gradle -p android :app:assembleRelease :app:lintRelease
+```
+
+For the optional certificate tests, put OpenSSL 3 on your path. After the release build, run these commands from the repository root in PowerShell. The tests generate temporary certificates in memory and do not contact your NAS.
+
+```powershell
+$sdk = Join-Path $env:ANDROID_HOME 'platforms/android-36/android.jar'
+$classes = (New-Item _work/checks -ItemType Directory -Force).FullName
+$src = 'android/app/src/main/java/local/recasaos/mobile'
+$config = 'android/app/build/generated/source/buildConfig/release/local/recasaos/mobile/BuildConfig.java'
+javac -encoding UTF-8 -cp $sdk -d $classes "$src/Endpoint.java" "$src/ServerTrust.java" $config android/test/CertificateChecks.java
+java -cp ($classes + [IO.Path]::PathSeparator + $sdk) local.recasaos.mobile.CertificateChecks
 ```
 
 ## Credits

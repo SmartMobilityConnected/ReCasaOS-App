@@ -71,22 +71,32 @@
 
   function updateStatus() {
     const bad = ['offline','certificate','deferred'].includes(profile.status)
+    const tls = profile.status === 'certificate', deferred = profile.status === 'deferred'
+    const review = tls && !!profile.reviewCertificate
+    html.toggleAttribute('data-phone-cert-blocked', tls)
+    const key = [profile.status,review,profile.active].join('.')
+    if (notice && notice.dataset.state !== key) { notice.remove(); notice = null }
     if (!bad) { notice?.remove(); notice = null; return }
     if (notice || !document.body) return
     notice = document.createElement('aside')
     notice.id = 'phone-offline'
+    notice.dataset.state = key
     notice.setAttribute('role','status')
     notice.innerHTML = '<div><strong></strong><button class="mdi mdi-close" aria-label="Ausblenden"></button></div><p></p><div><button>Verbindung</button><button>Erneut versuchen</button></div>'
-    const tls = profile.status === 'certificate', deferred = profile.status === 'deferred'
     $('strong', notice).textContent = deferred ? 'Verbindungswechsel pausiert' : tls ? 'Zertifikat nicht bestätigt' : 'NAS nicht erreichbar'
-    $('p', notice).textContent = deferred ? 'Die aktuelle Ansicht bleibt geöffnet, bis du wechseln möchtest.' : tls ? 'Prüfe die Serveradresse und das HTTPS-Zertifikat.' :
+    $('p', notice).textContent = deferred ? 'Die aktuelle Ansicht bleibt geöffnet, bis du wechseln möchtest.' :
+      review ? (profile.certificateSaved ? 'Das NAS-Zertifikat stimmt nicht mehr mit deiner Freigabe überein. Prüfe die Verbindung.' :
+        'Prüfe den Fingerabdruck deines NAS, bevor du dich anmeldest.') :
+      tls ? 'Prüfe die Serveradresse und das HTTPS-Zertifikat.' :
       profile.active === 'mobile' ? 'Prüfe die mobile Adresse und ob dein VPN verbunden ist.' :
         'Prüfe dein WLAN oder wähle die mobile Adresse.'
     const [hide, settings, retry] = $$('button', notice)
     if (deferred) retry.textContent = 'Wechseln'
+    if (tls) hide.hidden = true
+    if (review) retry.textContent = 'Zertifikat prüfen'
     hide.onclick = () => notice.remove()
     settings.onclick = () => window.phoneSettings.open()
-    retry.onclick = () => send({type: 'retry'})
+    retry.onclick = () => send({type: review ? 'reviewCertificate' : 'retry'})
     document.body.append(notice)
   }
 
@@ -96,7 +106,7 @@
     if (order) { order.close(); return true }
     const recovery = $('#phone-settings[open]')
     if (recovery) { recovery.close(); return true }
-    if (notice?.isConnected) { notice.remove(); return true }
+    if (notice?.isConnected && profile?.status !== 'certificate') { notice.remove(); return true }
     const frame = first('.app-iframe-close')
     if (frame) { frame.click(); return true }
     const modal = $$('.modal.is-active, .modal[role="dialog"], .dialog.modal').filter(visible).pop()
@@ -159,6 +169,13 @@
 
   window.phoneSettings = {
     back, send, appUrl,
+    loginError(err) {
+      if (err?.response) return ''
+      if (profile?.status === 'certificate') return 'Prüfe zuerst das Zertifikat deines NAS unter Verbindung.'
+      if (err?.code === 'ECONNABORTED' || err?.message === 'Request aborted' || err?.code === 'ERR_NETWORK')
+        return 'Die Verbindung zum NAS wurde unterbrochen. Prüfe die Adresse und versuche es erneut.'
+      return ''
+    },
     uploading() { return Boolean(this.files?.uploaderInstance?.isUploading?.()) },
     closeWindow() {
       if (this.uploading()) return 'upload'
@@ -179,7 +196,7 @@
       return () => subscribers.delete(listener)
     },
     open() {
-      if (notice?.isConnected) notice.remove()
+      if (notice?.isConnected && profile?.status !== 'certificate') notice.remove()
       const menu = this.menu
       if (!menu?.$refs.settingsDrop) { this.recover?.(); return }
       if (menu.$refs.settingsDrop.isActive) {

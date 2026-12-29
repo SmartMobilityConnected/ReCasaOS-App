@@ -169,6 +169,10 @@ html body #phone-offline {
   border-radius:20px; text-align:left;
 }
 #phone-offline strong { color:var(--p-ink); font-size:1rem; }
+html[data-phone-cert-blocked] #login-page { visibility:hidden; pointer-events:none; }
+#phone-offline button[hidden] { display:none !important; }
+html[data-phone-cert-blocked] body #phone-offline { bottom:50%; transform:translate(-50%,50%); }
+html[data-phone-cert-blocked] #phone-offline div:last-child { flex-wrap:wrap; gap:.45rem; }
 #phone-offline p { margin:0 0 .85rem; }
 #phone-offline div { justify-content:space-between; }
 #phone-offline div:last-child button { flex:1 0 auto; font-size:.83rem; padding-inline:.6rem; }

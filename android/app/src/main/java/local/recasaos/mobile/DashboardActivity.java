@@ -27,6 +27,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     private ServerSetup setup;
     private Connections connections;
     private AppUpdates updates;
+    private CertificateReview certificates;
     private Pages pages;
     private Documents documents;
     private StorageDesk storage;
@@ -46,12 +47,17 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         profile = new Profile(getSharedPreferences("phone", MODE_PRIVATE));
+        ServerTrust.load(this);
         lock = new AppLock(this, content, this::ready, this::onLockChanged);
         documents = new Documents(this, content);
         media = new MediaPermissions(this);
         storage = new StorageDesk(this, content, this::onLockChanged);
         pages = new Pages(this, content, documents, media, storage, this);
         connections = new Connections(this, profile, this);
+        certificates = new CertificateReview(this, profile, () -> current, () -> {
+            pages.clearCertificateDecisions();
+            connections.retry();
+        });
         updates = new AppUpdates(this, () -> publish(false));
         if (Build.VERSION.SDK_INT >= 33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -139,6 +145,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     }
 
     private void switchTo(Route route) {
+        certificates.dismiss();
         pending = null;
         String old = current == null ? profile.lastServer() : current;
         current = route.origin();
@@ -168,6 +175,8 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         JSONObject data = profile.message(mobile, deferred ? "deferred" : status, lock.enabled(), lock.biometric(), lock.minutes());
         try {
             data.put("saved", saved);
+            data.put("certificateSaved", ServerTrust.stored(current) != null);
+            data.put("reviewCertificate", status.equals("certificate") && ServerTrust.configurable(current));
             data.put("update", updates.state());
             storage.publish(data);
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
@@ -192,6 +201,10 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
                     if (changed) connections.saved();
                     break;
                 case "retry": connections.retry(); break;
+                case "reviewCertificate":
+                    if ("certificate".equals(status) || ServerTrust.stored(current) != null)
+                        certificates.show();
+                    break;
                 case "checkUpdate": updates.check(); break;
                 case "downloadUpdate": updates.download(current, request.optString("token")); break;
                 case "cancelUpdate": updates.cancel(); break;
@@ -229,6 +242,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
     }
 
     @Override protected void onStop() {
+        certificates.dismiss();
         storage.pause();
         documents.folders.pause();
         if (confirmation != null) { confirmation.dismiss(); confirmation = null; }
@@ -243,6 +257,7 @@ public final class DashboardActivity extends Activity implements Pages.Events, C
         ui.removeCallbacksAndMessages(null);
         if (running) connections.close();
         updates.close();
+        certificates.close();
         pages.close();
         documents.close();
         storage.close();

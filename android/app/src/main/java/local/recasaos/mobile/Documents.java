@@ -274,7 +274,7 @@ final class Documents {
 
         void stream() throws IOException {
             try {
-                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn = ServerTrust.open(url);
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(12000);

@@ -185,6 +185,9 @@ def build():
             if (min_memory.includes('GB')) {"""),
         ("\t\t\t})\n\n\t\t\tif (!details)", "\t\t\t}).catch(() => null)\n\n\t\t\tif (!details)"))
     integrate_settings()
+    adapt('src/views/Login.vue',
+          ('this.message = this.$t(err.response?.data?.message || err.message)',
+           '''this.message = window.phoneSettings.loginError(err) || this.$t(err.response?.data?.message || err.message)'''))
     adapt('src/components/Apps/AppSection.vue',
         ('\n\t\t<!-- System row', '''
         <button v-if="$store.getters.canWrite" type="button" hidden data-phone-store @click="showInstall()"></button>

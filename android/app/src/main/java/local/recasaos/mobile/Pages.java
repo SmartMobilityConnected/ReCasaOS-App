@@ -43,6 +43,7 @@ final class Pages {
         void receive(WebView view, WebMessagePort port, String data);
         void connected();
         void renderFailed();
+        void status(String state);
         boolean blocked();
     }
 
@@ -319,7 +320,14 @@ final class Pages {
 
         @Override public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler,
                                                 android.net.http.SslError error) {
+            // WebView checks Android roots first. Our independent trust store can
+            // authenticate only a pre-enrolled, exact self-signed NAS leaf.
+            if (!closing && !page.dead && page.view == view && ServerTrust.authenticates(origin, error)) {
+                handler.proceed();
+                return;
+            }
             handler.cancel();
+            if (page.primary && Endpoint.sameOrigin(origin, error.getUrl())) events.status("certificate");
             if (error.getUrl() != null && error.getUrl().equals(view.getUrl())) page.error(true);
         }
 
@@ -388,6 +396,10 @@ final class Pages {
         WebChromeClient.CustomViewCallback callback = hideVideo;
         hideVideo = null;
         callback.onCustomViewHidden();
+    }
+
+    void clearCertificateDecisions() {
+        for (Page page : stack) page.view.clearSslPreferences();
     }
 
     boolean active(WebView page) {

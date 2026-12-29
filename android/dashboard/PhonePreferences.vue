@@ -76,6 +76,12 @@
               autocomplete="off" spellcheck="false" autocapitalize="off" :disabled="!state || saving">
           </label>
           <p v-if="insecure" class="phone-hint phone-warning">Bei HTTP wird die Verbindung unverschlüsselt übertragen.</p>
+          <button v-if="state?.certificateSaved || state?.reviewCertificate" type="button"
+            class="phone-line phone-row phone-trust" :disabled="saving || dirty" @click="command('reviewCertificate')">
+            <b-icon icon="shield-check-outline" />
+            <span>{{ state.certificateSaved ? 'Gespeichertes Zertifikat' : 'Zertifikat prüfen' }}
+              <small>Aktive HTTPS-Adresse · SHA-256</small></span><b-icon icon="chevron-right" />
+          </button>
           <label v-if="mode === 'auto'" class="phone-line phone-fallback">
             <b-icon icon="wifi-alert" /><span>Bei WLAN-Problemen mobile Adresse nutzen</span>
             <input v-model="fallback" type="checkbox" role="switch" name="fallback" :disabled="!state || saving">
@@ -302,6 +308,7 @@ html[data-theme="light"] .phone-prefs, html[data-theme="light"] #phone-settings 
 }
 .phone-prefs .phone-field input:focus { outline:2px solid var(--p-accent); outline-offset:-2px; }
 .phone-prefs .phone-fallback { border-top:1px solid var(--p-divider); margin-top:1rem; padding-top:.85rem; }
+.phone-prefs .phone-trust { margin-top:.7rem; padding-inline:0; }
 .phone-prefs input[role="switch"] {
   appearance:none; display:flex; align-items:center; flex:none; width:42px; height:24px;
   border:0; border-radius:18px; margin:0; padding:3px; background:#80858c; cursor:pointer;

@@ -4,4 +4,6 @@
     <string name="download_saving">Datei wird gespeichert …</string>
     <string name="download_progress">Speichern · %1$s</string>
     <string name="connecting">Verbinde mit ReCasaOS …</string>
+    <string name="certificate_other">Dasselbe Zertifikat auch für %1$s verwenden</string>
+    <string name="certificate_verified">Der Fingerabdruck stimmt überein.</string>
 </resources>

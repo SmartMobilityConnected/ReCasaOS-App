@@ -46,7 +46,7 @@ final class NasDisk implements Transfer.Volume {
 
     private HttpURLConnection request(String method, String path) throws IOException {
         if (cancelled) throw new InterruptedIOException();
-        HttpURLConnection c = (HttpURLConnection) new URL(origin + path).openConnection();
+        HttpURLConnection c = ServerTrust.open(origin + path);
         c.setRequestMethod(method);
         c.setConnectTimeout(12000);
         c.setReadTimeout(path.startsWith("v1/file/checksum?") ? 600000 : 90000);
