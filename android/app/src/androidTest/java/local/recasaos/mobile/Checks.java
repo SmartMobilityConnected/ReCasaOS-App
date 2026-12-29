@@ -1,0 +1,462 @@
+package local.recasaos.mobile;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.webkit.WebView;
+
+import java.util.ArrayList;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+
+/** Instrument only the isolated preview. Never sent to a NAS or shipped in the app. */
+public final class Checks extends Instrumentation {
+    private UiAutomation automation;
+    private Activity activity;
+    private Context context;
+    private String stage, selected;
+    private int count;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        selected = args == null ? null : args.getString("suite");
+        start();
+    }
+
+    private void step(String value) {
+        stage = value;
+        Bundle state = new Bundle();
+        state.putString("step", value);
+        sendStatus(0, state);
+    }
+
+    private void check(boolean value, String test) {
+        if (!value) throw new AssertionError(test);
+        count++;
+    }
+
+    private void until(BooleanSupplier test, String label) {
+        // The Windows test host can run the AVD in pure software. Give its
+        // keystore and system picker enough time even during a cold start.
+        long end = SystemClock.uptimeMillis() + 120000;
+        while (SystemClock.uptimeMillis() < end) {
+            if (test.getAsBoolean()) { count++; return; }
+            SystemClock.sleep(250);
+        }
+        throw new AssertionError(label);
+    }
+
+    private void walk(AccessibilityNodeInfo node, Predicate<AccessibilityNodeInfo> wanted,
+                      ArrayList<AccessibilityNodeInfo> results) {
+        if (node == null) return;
+        if (wanted.test(node)) results.add(node);
+        for (int i = 0; i < node.getChildCount(); i++) walk(node.getChild(i), wanted, results);
+    }
+
+    private ArrayList<AccessibilityNodeInfo> nodes(Predicate<AccessibilityNodeInfo> wanted) {
+        ArrayList<AccessibilityNodeInfo> results = new ArrayList<>();
+        walk(automation.getRootInActiveWindow(), wanted, results);
+        return results;
+    }
+
+    private AccessibilityNodeInfo find(String name) {
+        ArrayList<AccessibilityNodeInfo> items = nodes(n -> context.getPackageName().equals(String.valueOf(n.getPackageName()))
+                && (name.equalsIgnoreCase(String.valueOf(n.getText())) || name.equals(String.valueOf(n.getContentDescription()))));
+        return items.isEmpty() ? null : items.get(0);
+    }
+
+    private void waitLabel(String name) { until(() -> find(name) != null, "expected " + name); }
+
+    private void click(String name) {
+        until(() -> {
+            AccessibilityNodeInfo item = find(name);
+            return item != null && item.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        }, "tap " + name);
+    }
+
+    private void type(int pos, String testValue) {
+        until(() -> {
+            ArrayList<AccessibilityNodeInfo> fields = nodes(n -> n.isPassword() && n.isEditable());
+            if (fields.size() <= pos) return false;
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, testValue);
+            return fields.get(pos).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        }, "native password input " + pos);
+    }
+
+    private WebView lastWeb(View parent) {
+        if (parent instanceof WebView) return (WebView) parent;
+        if (parent instanceof ViewGroup group) {
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                WebView result = lastWeb(group.getChildAt(i));
+                if (result != null) return result;
+            }
+        }
+        return null;
+    }
+
+    private String evaluate(String code) {
+        AtomicReference<String> result = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        runOnMainSync(() -> {
+            WebView web = lastWeb(activity.getWindow().getDecorView());
+            if (web == null || !web.isShown()) { latch.countDown(); return; }
+            web.evaluateJavascript(code, value -> { result.set(value); latch.countDown(); });
+        });
+        try { latch.await(8, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return result.get();
+    }
+
+    private void expect(String code, String label) { until(() -> "true".equals(evaluate("Boolean(" + code + ")")), label); }
+    private void home() { expect("document.querySelector('[data-phone-tab=settings]') && document.querySelector('[data-phone-store]')", "dashboard"); }
+    private void settings() {
+        evaluate("document.querySelector('[data-phone-tab=settings]').click()");
+        expect("document.querySelector('[data-settings-tab=accounts]')?.getClientRects().length", "category list");
+        evaluate("document.querySelector('[data-settings-tab=accounts]').click()");
+        expect("document.querySelector('#settings-accounts [data-phone-group=lock][data-ready] .phone-lock')?.getClientRects().length", "lock in accounts");
+    }
+
+    private void password() {
+        step("Kennwort einrichten und falsche Eingaben abweisen");
+        LockStore store = new LockStore(context);
+        String first = UUID.randomUUID().toString();
+        String other = UUID.randomUUID().toString();
+        settings();
+        evaluate("document.querySelector('.phone-lock').click()");
+        waitLabel("Sperre aktivieren");
+        type(0, first);
+        type(1, other);
+        click("Sperre aktivieren");
+        waitLabel("Die Kennwörter stimmen nicht überein.");
+        check(!store.enabled(), "mismatch did not enable");
+        type(1, first);
+        click("Sperre aktivieren");
+        until(store::enabled, "enabled");
+        expect("!document.querySelector('.phone-lock-now').hidden", "settings refreshed after activation");
+        evaluate("document.querySelector('.phone-lock-now').click()");
+        waitLabel("Entsperren");
+        type(0, other);
+        click("Entsperren");
+        waitLabel("Das App-Kennwort stimmt nicht.");
+        type(0, first);
+        click("Entsperren");
+        until(() -> find("Entsperren") == null, "unlocked");
+        step("Beim App-Wechsel sperren und Kennwort ändern");
+        runOnMainSync(() -> {
+            callActivityOnStop(activity);
+            callActivityOnStart(activity);
+        });
+        waitLabel("Entsperren");
+        type(0, first);
+        click("Entsperren");
+        until(() -> find("Entsperren") == null, "resumed");
+        expect("document.querySelector('#settings-accounts .phone-lock')?.getClientRects().length", "same window");
+        evaluate("document.querySelector('.phone-lock').click()");
+        waitLabel("Änderungen speichern");
+        type(0, first);
+        type(1, other);
+        type(2, other);
+        click("Änderungen speichern");
+        until(() -> find("Änderungen speichern") == null, "changed");
+        evaluate("document.querySelector('.phone-lock-now').click()");
+        waitLabel("Entsperren");
+        type(0, first);
+        click("Entsperren");
+        waitLabel("Das App-Kennwort stimmt nicht.");
+        type(0, other);
+        click("Entsperren");
+        until(() -> find("Entsperren") == null, "new credential");
+        step("Nur mit aktuellem Kennwort deaktivieren");
+        evaluate("document.querySelector('.phone-lock').click()");
+        waitLabel("Sperre ausschalten");
+        type(0, first);
+        click("Sperre ausschalten");
+        waitLabel("Das App-Kennwort stimmt nicht.");
+        check(store.enabled(), "still enabled");
+        type(0, other);
+        click("Sperre ausschalten");
+        until(() -> !store.enabled(), "disabled");
+        expect("document.querySelector('.phone-lock-now').hidden", "disabled status");
+        evaluate("document.querySelector('._settings-close').click()");
+    }
+
+    private void biometric() throws Exception {
+        step("Verfügbarkeit und Android-Keystore für Biometrie prüfen");
+        check(Biometrics.available(context), "enrolled test sensor");
+        try {
+            Biometrics.prepare();
+            check(Biometrics.operation() != null, "keystore operation");
+        } finally { Biometrics.remove(); }
+        step("Virtuellen Fingerabdruck aktivieren");
+        LockStore store = new LockStore(context);
+        String secret = UUID.randomUUID().toString();
+        settings();
+        evaluate("document.querySelector('.phone-lock').click()");
+        waitLabel("Sperre aktivieren");
+        type(0, secret);
+        type(1, secret);
+        click("Biometrisch entsperren");
+        until(() -> find("Biometrisch entsperren") != null && find("Biometrisch entsperren").isChecked(), "checkbox active");
+        step("Kennwort und biometrische Anmeldung speichern");
+        click("Sperre aktivieren");
+        until(() -> {
+            if (find("Biometrie ist nicht verfügbar. Versuche es ohne Biometrie.") != null)
+                throw new AssertionError("setup failed");
+            return store.biometric();
+        }, "biometric login enabled");
+        expect("!document.querySelector('.phone-lock-now').hidden", "settings refreshed after activation");
+        evaluate("document.querySelector('.phone-lock-now').click()");
+        until(() -> evaluate("true") == null, "native lock hides the dashboard");
+        step("Fingerabdruck im Android-Systemdialog bestätigen");
+        expect("document.querySelector('#settings-accounts .phone-lock')?.getClientRects().length", "biometric unlock");
+        evaluate("document.querySelector('.phone-lock').click()");
+        waitLabel("Sperre ausschalten");
+        type(0, secret);
+        click("Sperre ausschalten");
+        until(() -> !store.enabled(), "disabled");
+    }
+
+    private void navigation() {
+        step("App-Store, separates Fenster, Android-Zurück und Dateimanager");
+        evaluate("document.querySelector('[data-phone-tab=appstore]').click()");
+        expect("document.querySelector('._store-app')", "catalogue");
+        evaluate("document.querySelector('.app-panel .modal-close-container button.ml-2').click()");
+        expect("location.hash.startsWith('#/appstore')", "app store window");
+        expect("document.querySelector('.phone-panel-close')", "standalone store controls");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        expect("location.hash==='#/' && document.querySelector('.app-panel.modal')", "original panel still present");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        expect("!document.querySelector('.app-panel.modal')", "closed original panel");
+        evaluate("document.querySelector('[data-phone-tab=files]').click()");
+        expect("document.querySelector('.modal.file-panel .modal-close-container div.close-button')?.getClientRects().length || location.hash.startsWith('#/files')", "files opened");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        // The dashboard caches the file manager and toggles visibility on close.
+        expect("![...document.querySelectorAll('.modal.is-active')].some(n=>n.getClientRects().length) && location.hash==='#/'", "files closed");
+        evaluate("window.open('/ready','_blank'); true");
+        expect("location.pathname==='/ready'", "extra window");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        home();
+    }
+
+    private void systemClick(String... values) {
+        until(() -> {
+            ArrayList<AccessibilityNodeInfo> items = nodes(n -> String.valueOf(n.getPackageName()).endsWith(".documentsui")
+                    && java.util.Arrays.stream(values).anyMatch(value -> value.equalsIgnoreCase(String.valueOf(n.getText()))));
+            for (AccessibilityNodeInfo node : items) {
+                for (AccessibilityNodeInfo p = node; p != null; p = p.getParent())
+                    if (p.isEnabled() && p.isClickable() && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+            }
+            return false;
+        }, "Android picker " + values[0]);
+    }
+
+    // Two user-granted document trees in the disposable emulator. The first
+    // contains our four-byte A.txt. The second is a folder on a virtual SD card.
+    private void betweenStores() throws Exception {
+        step("Test-API für die Dateioberfläche initialisieren");
+        String base = "http://127.0.0.1:39147/";
+        expect("location.origin==='http://127.0.0.1:39147'","loopback only");
+        String session = "fixture-" + UUID.randomUUID();
+        FileApiChecks.reset(base,session);
+        NasDisk remote = new NasDisk(base,session,true);
+        Devices devices = new Devices(activity);
+        check(!Devices.full(),"specific document tree grants only");
+        Transfer.Volume phone = devices.disk(devices.get("phone"));
+        Transfer.Volume card = devices.disk(devices.get("card-1"));
+        check(phone != null && card != null, "two test trees");
+        check(Transfer.index(phone.children("/")).get("/A.txt").bytes()==4,"local fixture exists");
+        String dest = "/ViaNAS-" + UUID.randomUUID().toString().substring(0,6);
+        card.folder(dest);
+        step("Handyspeicher auswählen und auf das Test-NAS kopieren");
+        evaluate("document.querySelector('[data-phone-tab=files]').click()");
+        expect("window.phoneSettings.files?.currentPath==='/DATA' && window.phoneSettings.files?.canChangeHere " +
+                "&& document.querySelectorAll('.phone-volumes [data-device]').length===2 " +
+                "&& !document.querySelector('.file-panel .loading-overlay')","NAS tab loaded");
+        evaluate("document.querySelector('[data-device=phone]').click()");
+        click("A.txt auswählen");
+        click("Kopieren");
+        click("NAS");
+        expect("document.querySelector('.phone-paste .button')?.innerText==='Einfügen'", "paste on NAS");
+        // The dashboard refreshes its account from its own session on each
+        // request. Supply the short-lived test identity on the same UI turn.
+        evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','"+session+"');"+
+                "document.querySelector('.phone-paste .button').click()");
+        step("Hochladen im Android-Dialog bestätigen");
+        waitLabel("Kopieren?");
+        click("Kopieren");
+        step("Hochladen abgeschlossen und Testdatei auf dem NAS prüfen");
+        expect("!document.querySelector('.phone-paste')", "upload clipboard consumed");
+        check(Transfer.index(remote.children("/DATA")).get("/DATA/A.txt").bytes()==4,"NAS content");
+        step("NAS-Auswahl auf die virtuelle SD-Karte übertragen");
+        evaluate("window.phoneSettings.files.$store.commit('SET_OPERATE_OBJECT',"+
+                "{type:'move',item:[{from:'/DATA/A.txt'}]});true");
+        expect("window.phoneSettings.files.$store.state.operateObject?.type==='move'", "NAS selection");
+        evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','"+session+"');"+
+                "document.querySelector('[data-device=card-1]').click()");
+        click(dest.substring(1) + " auswählen");
+        click("Auswahl aufheben");
+        until(() -> {
+            AccessibilityNodeInfo name = find(dest.substring(1));
+            for (AccessibilityNodeInfo p = name; p != null; p = p.getParent())
+                if (p.isClickable()) return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            return false;
+        },"open destination");
+        waitLabel("Dieser Ordner ist leer.");
+        click("Einfügen");
+        step("Verschieben im Android-Dialog bestätigen");
+        waitLabel("Verschieben?");
+        click("Verschieben");
+        step("SD-Karten-Ziel und Prüfsumme abgleichen");
+        waitLabel("A.txt auswählen");
+        check(!Transfer.index(remote.children("/DATA")).containsKey("/DATA/A.txt"),"moved off NAS");
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        check(card.digest(dest + "/A.txt",4,stop).equals(phone.digest("/A.txt",4,stop)),"SD contents verified");
+        click("NAS");
+        expect("!window.phoneSettings.files.$store.state.operateObject && !document.querySelector('.phone-paste')",
+                "clear both selections");
+        evaluate("window.phoneSettings.files.$store.commit('SET_ACCESS_TOKEN','');true");
+    }
+
+    private void directory() {
+        step("Ordner über Android auswählen");
+        evaluate("document.querySelector('[data-phone-tab=files]').click()");
+        expect("document.querySelector('#upfolder-btn [data-phone-folder]')", "folder upload");
+        // Exercise the real upload input without sending any file to a server.
+        evaluate("window.folderList=null; window.phoneSettings.files.uploaderInstance.addFiles=async list=>{" +
+                "window.folderList=(await Promise.all([...list].map(async f=>f.relativePath+'='+await f.text()))).sort()};"+
+                "const button=document.createElement('button');button.id='checkFile';"+
+                "button.onclick=()=>document.querySelector('#upfolder-btn').click();"+
+                "button.style.cssText='position:fixed;inset:0;width:100%;height:100%;z-index:1000000';document.body.appendChild(button);true");
+        expect("document.elementFromPoint(innerWidth/2,innerHeight/2)?.id==='checkFile'", "folder tap target");
+        SystemClock.sleep(900);
+        openTestPicker();
+        step("Testordner im Android-Systemdialog freigeben");
+        SystemClock.sleep(1600);
+        if (!nodes(n -> "Download".equals(String.valueOf(n.getText()))).isEmpty()
+            && nodes(n -> "ReCasaOrdner".equals(String.valueOf(n.getText()))).isEmpty()) {
+            systemClick("Download");
+            SystemClock.sleep(1300);
+        }
+        if (nodes(n -> "Unterordner".equals(String.valueOf(n.getText()))).isEmpty())
+            systemClick("ReCasaOrdner");
+        systemClick("Diesen Ordner verwenden", "Use this folder");
+        systemClick("Zulassen", "Allow");
+        expect("window.folderList?.length===2", "two files handed to the dashboard");
+        expect("window.folderList.join('|')==='ReCasaOrdner/A.txt=eins|ReCasaOrdner/Unterordner/A.txt=zwei'", "same names and separate paths");
+    }
+
+    private void openTestPicker() {
+        expect("document.elementFromPoint(innerWidth/2,innerHeight/2)?.id==='checkFile'", "picker tap target");
+        SystemClock.sleep(900);
+        int[] point = new int[2];
+        runOnMainSync(() -> {
+            WebView web = lastWeb(activity.getWindow().getDecorView());
+            web.getLocationOnScreen(point);
+            point[0] += web.getWidth() / 2;
+            point[1] += web.getHeight() / 2;
+        });
+        step("Einmalig auf die Android-Dateiauswahl tippen");
+        long start = SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, point[0], point[1], 0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            try { automation.injectInputEvent(event, true); }
+            finally { event.recycle(); }
+            SystemClock.sleep(120);
+        }
+        // Never tap twice. Accessibility can still show the previous window
+        // after DocumentsUI is already in the foreground on a slow emulator.
+        until(() -> {
+            AccessibilityNodeInfo window = automation.getRootInActiveWindow();
+            return window != null && String.valueOf(window.getPackageName()).endsWith(".documentsui");
+        }, "foreground Android document picker");
+    }
+
+    private void documents(boolean download) {
+        String file = "RC" + SystemClock.uptimeMillis() + ".txt";
+        step(download ? "Datei als Netzwerkstream speichern" : "Großen Export über Android speichern");
+        evaluate("window.sent=false; window.respond=window.phoneSettings.transfer;" +
+                "window.phoneSettings.transfer=msg=>{if(msg.action==='stop')window.sent=true;return window.respond(msg)};" +
+                (download ? "window.expected='ready';window.phoneSettings.saveFile('/ready','" + file + "')" :
+                    "window.expected='ReCasaOS'.repeat(17001);" +
+                    "const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([window.expected],{type:'text/plain'}));" +
+                    "a.download='" + file + "';a.click();URL.revokeObjectURL(a.href);true"));
+        systemClick("Save", "Speichern");
+        expect("window.sent", "file saved");
+        step("Export über Android auswählen und Inhalt vergleichen");
+        evaluate("window.readBack=false;const f=document.createElement('input');f.type='file';f.accept='text/plain';f.multiple=true;f.id='checkFile';" +
+                "f.onchange=async()=>window.readBack=(await f.files[0].text())===window.expected;" +
+                "f.style.cssText='position:fixed;inset:0;width:100%;height:100%;z-index:1000000';document.body.appendChild(f);true");
+        expect("document.elementFromPoint(innerWidth/2,innerHeight/2)?.type==='file'", "picker tap target");
+        openTestPicker();
+        step("Datei im Systemdialog auswählen");
+        systemClick(file);
+        expect("window.readBack", "Android document round trip");
+        evaluate("document.getElementById('checkFile').remove();window.phoneSettings.transfer=window.respond;true");
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            context = getTargetContext();
+            check(context.getPackageName().equals(BuildConfig.APPLICATION_ID) && BuildConfig.PREVIEW, "preview only");
+            check(android.os.Build.MODEL.contains("sdk") || android.os.Build.HARDWARE.startsWith("ranchu"), "emulator only");
+            if ("api".equals(selected)) {
+                step("Dateien zwischen Android und lokaler Test-API übertragen");
+                int tested = FileApiChecks.run(context);
+                result.putString("result", "OK: " + (count + tested));
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            automation = getUiAutomation();
+            step("Android-Vorschau starten");
+            LockStore store = new LockStore(context);
+            if (store.enabled()) store.remove();
+            activity = startActivitySync(new Intent(context, DashboardActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            home();
+            if (selected == null || "lock".equals(selected)) password();
+            if ("bio".equals(selected)) biometric();
+            if (selected == null || "handoff".equals(selected)) {
+                step("Sitzungswechsel und Abmeldung zwischen lokalen Testseiten");
+                SessionChecks test = new SessionChecks();
+                runOnMainSync(() -> test.open(activity));
+                try { check(test.await(), "isolated handoff"); }
+                finally { runOnMainSync(test::close); }
+            }
+            if (selected == null || "ui".equals(selected) || "navigation".equals(selected)) navigation();
+            if (selected == null || "ui".equals(selected) || "documents".equals(selected)) documents(false);
+            if (selected == null || "stream".equals(selected)) documents(true);
+            if ("folder".equals(selected)) directory();
+            if ("between".equals(selected)) betweenStores();
+            result.putString("result", "OK: " + count);
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable failure) {
+            result.putString("step", stage);
+            result.putString("result", failure instanceof AssertionError ? failure.getMessage() : failure.getClass().getName());
+            result.putString("at", failure.getStackTrace()[0].toString());
+            StringBuilder trace = new StringBuilder();
+            for (StackTraceElement line : failure.getStackTrace()) {
+                if (trace.length() > 380) break;
+                trace.append(line.getMethodName()).append(" ").append(line.getLineNumber()).append(" / ");
+            }
+            result.putString("methods", trace.toString());
+            if (failure.getCause() != null) result.putString("cause", failure.getCause().getClass().getName());
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+}

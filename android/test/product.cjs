@@ -1,0 +1,189 @@
+// Production dashboard against an isolated loopback fixture. No account data,
+// real login requests, remote writes or signed URLs leave this test process.
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const origin = 'http://127.0.0.1:39147'
+const compiled = path.resolve('_work/ui/build/sysroot/var/lib/casaos/www')
+const extra = path.resolve('android/app/src/main/assets')
+const output = path.resolve('_work/shots')
+const initial = {
+  devices:[{id:'phone',label:'Handyspeicher',removable:false}],
+  wifi:'https://wifi.invalid/', mobile:'https://mobile.invalid/', paired:false, active:'wifi',
+  mode:'auto', type:'profile', status:'online', size:'normal', shortcut:true, lock:false, fallback:false
+}
+fs.mkdirSync(output, {recursive:true})
+
+async function run() {
+  assert.equal(fs.readFileSync('_work/variant','utf8').trim(),'main')
+  const browser = await chromium.launch({ channel:'chrome',headless:true })
+  const errors = []
+  let logins = 0, authenticated = false, viewer = false
+  const access = randomUUID()
+  try {
+    const session = await browser.newContext({ viewport:{width:384,height:777}, hasTouch:true,
+      isMobile:true, locale:'de-DE', colorScheme:'dark', serviceWorkers:'block',
+      userAgent:'Mozilla/5.0 (Linux; Android 15; Phone) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36'})
+    session.setDefaultTimeout(30000)
+    await session.route('**/*', async route=>{
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== origin) return route.abort()
+      const rel = decodeURIComponent(url.pathname).slice(1) || 'index.html'
+      const base = rel.startsWith('phone/') ? extra : compiled
+      const file = path.resolve(base, rel)
+      if (request.method()==='GET' && file.startsWith(base+path.sep) && fs.existsSync(file) && fs.statSync(file).isFile())
+        return route.fulfill({ path:file })
+      if (viewer && rel === 'v1/users/current' && request.method()==='GET') {
+        const current = await (await fetch(origin+'/v1/users/current')).json()
+        current.data.role = 'user'
+        return route.fulfill({json:current})
+      }
+      if (rel === 'v1/users/login' && request.method()==='POST') {
+        logins++
+        const user = (await (await fetch(origin+'/v1/users/current')).json()).data
+        if (viewer) user.role = 'user'
+        return route.fulfill({json:{success:200,data:{ user,
+          token:{access_token:access, refresh_token:randomUUID(), expires_at:Math.floor(Date.now()/1000)+3600}
+        }}})
+      }
+      if (request.headers().authorization===access) authenticated = true
+      return route.continue()
+    })
+    const page = await session.newPage()
+    page.on('pageerror', err => errors.push(err.name))
+    const snapshot = name => page.screenshot({path:path.join(output,'product-'+name+'.png'),animations:'disabled'})
+    const attach = () => page.evaluate(profile=>{
+      const channel = new MessageChannel()
+      window.dispatchEvent(new MessageEvent('message',{data:'recasa-android',ports:[channel.port1]}))
+      const app = channel.port2
+      app.onmessage = ({data})=>{
+        const msg = JSON.parse(data)
+        if (msg.type!=='settings') return
+        profile = {...profile,...msg,type:'profile',saved:true}
+        app.postMessage(JSON.stringify(profile))
+      }
+      app.postMessage(JSON.stringify(profile))
+      window.setStatus = status => app.postMessage(JSON.stringify({...profile,status,saved:false}))
+    },initial)
+    try {
+      await page.goto(origin+'/', {waitUntil:'domcontentloaded'})
+      await page.waitForSelector('.phone-login')
+      assert.equal(logins,0)
+      assert.equal(await page.evaluate(()=>localStorage.getItem('access_token')),null)
+      await attach()
+      for (const [width,height] of [[320,630],[384,777],[804,393]]) {
+        await page.setViewportSize({width,height})
+        await page.tap('.phone-login')
+        await page.waitForSelector('#phone-settings[open] [data-phone-group=connection][data-ready]')
+        assert.equal(await page.locator('#phone-settings .phone-lock').count(),0)
+        await page.tap('.phone-close')
+      }
+      await page.setViewportSize({width:384,height:777})
+      await page.evaluate(()=>setStatus('offline'))
+      await page.tap('#phone-offline button:has-text("Verbindung")')
+      const wifi = page.locator('input[name=wifi]')
+      await wifi.fill('https://host.test/not-a-server')
+      await page.tap('.phone-save')
+      assert(await page.locator('.phone-error').isVisible())
+      await wifi.fill('nas.test:8443/#/')
+      await page.tap('#phone-settings input[value=mobile]')
+      await page.tap('.phone-save')
+      await page.waitForSelector('#phone-settings[open]',{state:'hidden'})
+      await page.evaluate(()=>setStatus('online'))
+      await page.tap('.phone-login')
+      assert.equal(await wifi.inputValue(),'https://nas.test:8443')
+      await page.tap('.phone-close')
+      console.log('Production login, offline recovery and URL validation passed')
+      const login = page.locator('#login-page')
+      await login.locator('input[type=text]').first().fill('local-check')
+      await login.locator('input[type=password]').first().fill(randomUUID())
+      await login.locator('input[type=password]').first().press('Enter')
+      await page.waitForSelector('[data-phone-tab=appstore]')
+      await page.waitForSelector('.phone-arrange')
+      assert.equal(logins,1)
+      assert(authenticated)
+      await page.waitForTimeout(1400)
+      await snapshot('home')
+      await page.tap('[data-phone-tab=appstore]')
+      await page.waitForSelector('._store-app')
+      await require('./controls.cjs')(page)
+      await page.locator('._store-app').first().locator('figure').tap()
+      await page.waitForSelector('.app-panel .loading-overlay',{state:'hidden'})
+      await page.waitForTimeout(600)
+      await page.locator('._featured .gap').first().tap()
+      await page.waitForSelector('.app-detial .modal-card-head .button')
+      await require('./controls.cjs')(page, true)
+      await snapshot('details')
+      assert(await page.evaluate(()=>window.phoneSettings.back()))
+      await page.waitForSelector('.app-detial .modal-card-head .button',{state:'hidden'})
+      await page.tap('.app-panel .phone-panel-actions > button')
+      await page.waitForTimeout(600)
+      assert(await page.locator('.phone-panel-close').isVisible())
+      await page.tap('.phone-panel-close')
+      await page.waitForSelector('.app-panel.modal',{state:'hidden'})
+      await page.tap('[data-phone-tab=files]')
+      await page.waitForSelector('.file-panel .modal-close-container div.close-button')
+      assert.equal(await page.locator('.phone-volumes button').count(),2)
+      assert.equal(await page.locator('.phone-volumes [data-device=phone]').innerText(),'Handyspeicher')
+      await page.waitForTimeout(600)
+      await snapshot('files')
+      assert(await page.evaluate(()=>window.phoneSettings.back()))
+      await page.waitForSelector('.file-panel .modal-close-container div.close-button',{state:'hidden'})
+      console.log('Isolated login flow, catalogue recovery, details, custom install form and files passed')
+      await require('./settings.cjs')(page,snapshot)
+      await page.tap('.phone-arrange')
+      const row = page.locator('#phone-order li').first()
+      const before = await row.locator('span').innerText()
+      await row.locator('.down').tap()
+      await page.tap('#phone-order footer button:last-child')
+      await page.reload({waitUntil:'domcontentloaded'})
+      await page.waitForSelector('.phone-arrange')
+      await attach()
+      await page.tap('.phone-arrange')
+      assert.notEqual(await row.locator('span').innerText(),before)
+      await page.tap('#phone-order footer button:first-child')
+      await page.tap('#phone-order footer button:last-child')
+      await page.evaluate(()=>{localStorage.setItem('theme','light')})
+      await page.reload({waitUntil:'domcontentloaded'})
+      await page.waitForSelector('[data-phone-tab=settings]')
+      await attach()
+      await page.tap('[data-phone-tab=settings]')
+      await page.tap('[data-settings-tab=connection]')
+      await page.waitForSelector('html[data-theme=light] #settings-connection [data-ready]')
+      await snapshot('light')
+      assert.equal(logins,1)
+      console.log('Settings, stored tile order, light theme and saved session passed')
+      viewer = true
+      await page.evaluate(()=>{ localStorage.clear(); sessionStorage.clear() })
+      await page.reload({waitUntil:'domcontentloaded'})
+      await page.waitForSelector('#login-page')
+      await attach()
+      await login.locator('input[type=text]').first().fill('viewer')
+      await login.locator('input[type=password]').first().fill(randomUUID())
+      await login.locator('input[type=password]').first().press('Enter')
+      await page.waitForSelector('.settings-drop .dropdown-trigger')
+      await page.tap('.settings-drop .dropdown-trigger')
+      await page.waitForSelector('[data-settings-tab=accounts]')
+      await page.waitForTimeout(500)
+      const categories = await page.locator('[data-settings-tab]').evaluateAll(tabs=>tabs.map(t=>t.dataset.settingsTab))
+      assert.deepEqual(categories,['display','connection','accounts'])
+      assert.equal(await page.locator('[data-phone-tab=appstore], [data-phone-store]').count(),0)
+      await page.tap('[data-settings-tab=accounts]')
+      await page.waitForSelector('#settings-accounts .phone-lock:visible')
+      assert.equal(await page.locator('#settings-accounts ._settings-card').count(),1)
+      assert.equal(await page.locator('input[name=shortcut]').count(),0)
+      await snapshot('viewer')
+      assert.equal(logins,2)
+      console.log('Read-only account has local security and connection controls without owner settings')
+      assert.deepEqual(errors,[])
+    } catch (error) {
+      await snapshot('failure')
+      console.error('Page errors', errors.join(', '), 'on', new URL(page.url()).hash.split('?')[0])
+      throw error
+    }
+  } finally { await browser.close() }
+}
+run().catch(e=>{ console.error(e.message.slice(0,600)); process.exitCode = 1 })

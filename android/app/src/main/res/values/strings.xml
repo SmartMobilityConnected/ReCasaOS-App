@@ -1,0 +1,7 @@
+<resources>
+    <string name="biometric_unlock">Biometrisch entsperren</string>
+    <string name="biometric_confirm">Bestätige die Entsperrung am Sensor.</string>
+    <string name="download_saving">Datei wird gespeichert …</string>
+    <string name="download_progress">Speichern · %1$s</string>
+    <string name="connecting">Verbinde mit ReCasaOS …</string>
+</resources>

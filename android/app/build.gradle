@@ -1,0 +1,63 @@
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
+
+plugins {
+    id 'com.android.application'
+}
+
+def base = rootDir.parentFile
+def meta = new JsonSlurper().parse(new File(base, 'APP_PROJECT.json'))
+def web = new File(base, '_work/ui/build/sysroot/var/lib/casaos/www')
+
+android {
+    namespace 'local.recasaos.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId meta.application_id
+        minSdk 26
+        targetSdk 36
+        testInstrumentationRunner 'local.recasaos.mobile.Checks'
+        versionCode meta.version_code
+        versionName meta.version
+        buildConfigField 'String', 'WIFI', '""'
+        buildConfigField 'String', 'MOBILE', '""'
+        buildConfigField 'boolean', 'PREVIEW', 'false'
+    }
+    buildTypes {
+        debug {
+            buildConfigField 'String', 'WIFI', JsonOutput.toJson('https://wifi.invalid/')
+            buildConfigField 'String', 'MOBILE', JsonOutput.toJson('https://mobile.invalid/')
+            applicationIdSuffix '.preview'
+            versionNameSuffix '-preview'
+            buildConfigField 'boolean', 'PREVIEW', 'true'
+        }
+        staging {
+            signingConfig signingConfigs.debug
+            debuggable false
+            applicationIdSuffix '.staging'
+            versionNameSuffix '-staging'
+        }
+        release {
+            debuggable false
+            minifyEnabled false
+        }
+    }
+    buildFeatures { buildConfig true }
+    sourceSets.main.assets.srcDir(web)
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// A preview backend may never be packaged into a release.
+android.applicationVariants.all { variant ->
+    def expected = variant.buildType.name == 'debug' ? 'preview' : 'main'
+    def marker = new File(base, '_work/variant')
+    variant.preBuildProvider.configure {
+        doFirst {
+            if (!new File(web, 'index.html').isFile() || !marker.isFile() || marker.text.trim() != expected)
+                throw new GradleException('Build the matching Android dashboard with dashboard/prepare.py first.')
+        }
+    }
+}
