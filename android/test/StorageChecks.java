@@ -58,6 +58,18 @@ public final class StorageChecks {
             String name = "/Fotos/Dezember/Bild #1 ü.png";
             phone.put(name, new ByteArrayInputStream(binary),binary.length);
             phone.put("/Fotos/null.txt",new ByteArrayInputStream(new byte[0]),0);
+            AtomicBoolean scan = new AtomicBoolean();
+            test(phone.folderSize("/Fotos/Leer",scan)==0);
+            test(phone.folderSize("/Fotos",scan)==binary.length);
+            phone.put("/Fotos/.hidden",new ByteArrayInputStream(new byte[3]),3);
+            test(phone.folderSize("/Fotos",scan)==binary.length+3L);
+            phone.remove(Transfer.index(phone.children("/Fotos")).get("/Fotos/.hidden"));
+            rejects(()->phone.folderSize("/Fotos/fehlt",scan));
+            rejects(()->phone.folderSize("/Fotos",new AtomicBoolean(true)));
+            rejects(()->Transfer.folderSize("/Test",scan,p->List.of(new Transfer.Item(p+"/unknown",false,-1,""))));
+            rejects(()->Transfer.folderSize("/Test",scan,p->List.of(new Transfer.Item(p+"/a",false,Long.MAX_VALUE,""),
+                    new Transfer.Item(p+"/b",false,1,""))));
+            test(Transfer.folderSize("/Test",scan,p->List.of(new Transfer.Item(p+"/a",false,5_000_000_000L,"")))==5_000_000_000L);
             Transfer.Result result = task(phone,sd).run(List.of("/Fotos"),"/",false);
             test(result.files()==2 && result.folders()==3 && result.bytes()==binary.length);
             test(Arrays.equals(Files.readAllBytes(card.resolve(name.substring(1))),binary));
@@ -164,6 +176,7 @@ public final class StorageChecks {
                 public void folder(String p) { throw new AssertionError(); }
             };
             rejects(()->task(filtered,sd).run(List.of("/aktiv"),"/",true));
+            rejects(()->filtered.folderSize("/aktiv",scan));
             test(!Files.exists(card.resolve("aktiv")));
             System.out.println(count + " storage checks passed");
         } finally {

@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -45,18 +47,32 @@ final class TreeDisk implements Transfer.Volume {
     }
 
     @Override public List<Transfer.Item> children(String path) throws IOException {
-        Uri parent = locate(path);
+        return children(path, locate(path), paths, null);
+    }
+
+    @Override public long folderSize(String path, AtomicBoolean stop) throws IOException {
+        // Keep only pending subfolders. A scan must not fill the browser's
+        // URI cache with every file on the selected volume.
+        Map<String,Uri> pending = new HashMap<>();
+        pending.put(path, locate(path));
+        return Transfer.folderSize(path,stop,folder -> children(folder,pending.remove(folder),pending,stop));
+    }
+
+    private List<Transfer.Item> children(String path, Uri parent, Map<String,Uri> cache, AtomicBoolean stop) throws IOException {
         Uri listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent));
         List<Transfer.Item> items = new ArrayList<>();
         try (Cursor rows = resolver.query(listing, INFO, null,null,null)) {
             if (rows == null || rows.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING, false))
                 throw new Transfer.Failure("Ordner nicht verfügbar.");
+            if (stop != null && rows.getExtras().getString(DocumentsContract.EXTRA_ERROR) != null)
+                throw new IOException();
             while (rows.moveToNext()) {
+                if (stop != null) Transfer.check(stop);
                 String part = rows.getString(1);
                 String file = Transfer.child(path, part);
                 boolean dir = Document.MIME_TYPE_DIR.equals(rows.getString(2));
-                Uri child = DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(0));
-                paths.put(file, child);
+                if (stop == null || dir)
+                    cache.put(file, DocumentsContract.buildDocumentUriUsingTree(tree, rows.getString(0)));
                 long length = dir ? 0 : rows.isNull(3) ? -1 : rows.getLong(3);
                 items.add(new Transfer.Item(file, dir, length, rows.getString(4)));
             }

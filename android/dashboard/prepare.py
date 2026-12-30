@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,8 +56,8 @@ def adapt(file, *changes):
     # Always transform the recorded original. Reject changed splice points.
     original = subprocess.check_output(['git', 'show', 'HEAD:' + file], cwd=UI).decode(ENC)
     data = original
-    for target, replacement in changes:
-        if data.count(target) != 1:
+    for target, replacement, *count in changes:
+        if data.count(target) != (count[0] if count else 1):
             raise ValueError(f'Unexpected marker {target!r} in {file}')
         data = data.replace(target, replacement)
     path = UI / file
@@ -81,6 +82,64 @@ def add_component(name):
     path.write_bytes(source)
     stamped[rel] = hashlib.sha256(source).hexdigest()
     RECORDED.write_text(json.dumps(stamped, indent=2), encoding=ENC)
+
+
+def integrate_german():
+    # Compile translations into Vue itself, before the first render on either
+    # origin. Only the German catalogue changes. Never translate file names.
+    def original(name):
+        return subprocess.check_output(['git', 'show', 'HEAD:src/assets/lang/' + name + '.json'], cwd=UI).decode(ENC)
+
+    en = json.loads(original('en_US'))
+    source = original('de_DE')
+    de = json.loads(source)
+    lang = MOBILE
+    translations = json.loads((lang / 'translations.de.json').read_text(encoding=ENC))
+    for key, text in en.items():
+        if not de.get(key) or de[key] == text:
+            de[key] = translations.get(text, text)
+    de.update(json.loads((MOBILE / 'de.json').read_text(encoding=ENC)))
+    for key, text in en.items():
+        if not de[key] or sorted(re.findall(r'\{[^{}]+\}', text)) != sorted(re.findall(r'\{[^{}]+\}', de[key])):
+            raise ValueError(f'Check German placeholders: {key}')
+    adapt('src/assets/lang/de_DE.json', (source, json.dumps(de, ensure_ascii=False, indent=2) + '\n'))
+    print(f'German: {len(en)} original messages and {len(de)-len(en)} additions checked', flush=True)
+
+    adapt('src/components/BrandBar.vue',
+          ('>Made with ❤️ by ReCasaOS and YOU!<', ">{{ $t('Made with ❤️ by ReCasaOS and YOU!') }}<"),
+          ('>Built on CasaOS by IceWhale<', ">{{ $t('Built on CasaOS by IceWhale') }}<"))
+    adapt('src/components/account/AccountPanel.vue', ('\tPreview\n', "\t{{ $t('Preview') }}\n"))
+    adapt('src/components/Apps/ComposeConfig.vue',
+          ('placeholder="Select"', ''':placeholder="$t('Select')"'''),
+          *[('\t' + value + '\n', "\t{{ $t('" + value + "') }}\n")
+            for value in ('no', 'on-failure', 'always', 'unless-stopped')],
+          ('There are no items', "{{ $t('There are no items') }}"))
+    adapt('src/components/PublicShare/GuardJournal.vue',
+          ('>IP Geolocation by DB-IP<', ">{{ $t('IP Geolocation by DB-IP') }}<"))
+    adapt('src/components/filebrowser/uploader/components/unsupport.vue',
+          *[(label, "{{ $t('" + label + "') }}") for label in (
+              'Your browser, unfortunately, is not supported by Uploader.js. The library requires support for',
+              'the HTML5 File API', 'along with', 'file slicing')])
+    adapt('src/components/forms/CommandsInput.vue',
+          ('placeholder="Commands"', ''':placeholder="$t('Commands')"'''))
+    adapt('src/components/filebrowser/uploader/components/uploader.vue',
+          *[('>' + label + '<', ">{{ $t('" + label + "') }}<")
+            for label in ('Drop files here to upload or', 'select files', 'select folder')])
+    adapt('src/components/filebrowser/sidebar/TreeList.vue',
+          ("name: 'Root',", "name: this.$t('Root'),"),
+          ("return homeFolders(this.filePanel.rootPath || '/DATA')", """return homeFolders(this.filePanel.rootPath || '/DATA').map((item, index) =>
+                index ? { ...item, name: this.$t(item.name) } : item)"""))
+    adapt('src/components/Apps/AppDetailInfo.vue',
+          ('{{ appDetailData.category }}', '{{ $storeLabel(appDetailData.category) }}'))
+    # Built-in tiles use localized title objects instead of $t. Do not change
+    # their routing IDs or names chosen by the user or an external module.
+    def title(label):
+        english = "en_us: '" + label + "'"
+        return english, english + ', de_de: ' + json.dumps(de[label], ensure_ascii=False)
+    for folder, label in [('VirtualMachines', 'Virtual Machines'), ('Fleet', 'Fleet'),
+                          ('Logs', 'Logs'), ('Security', 'Security'), ('AIAccess', 'AI access')]:
+        adapt('src/components/' + folder + '/entry.js', title(label))
+    return [title(label) for label in ('App Store', 'Files', 'Statistics')]
 
 
 def integrate_settings():
@@ -167,7 +226,12 @@ def integrate_settings():
 def build():
     (WORK / 'variant').unlink(missing_ok=True)
     checkout()
+    titles = integrate_german()
     adapt('src/components/Apps/AppPanel.vue',
+        (':label="currentCate.name"', ':label="$storeLabel(currentCate.name)"'),
+        (':label="currentAuthor.name"', ':label="$storeLabel(currentAuthor.name)"'),
+        ('{{ menu.name }}', '{{ $storeLabel(menu.name) }}', 2),
+        ('{{ item.category }}', '{{ $storeLabel(item.category) }}', 2),
         ('<div :class="{ \'is-flex-wrap-wrap\': podmanHere }"',
          '''<!-- Android: the close action has its own target even with long labels. -->
                 <button class="phone-panel-close" :aria-label="$t('Close')" type="button" @click="requestClose">
@@ -189,6 +253,7 @@ def build():
           ('this.message = this.$t(err.response?.data?.message || err.message)',
            '''this.message = window.phoneSettings.loginError(err) || this.$t(err.response?.data?.message || err.message)'''))
     adapt('src/components/Apps/AppSection.vue',
+        *titles,
         ('\n\t\t<!-- System row', '''
         <button v-if="$store.getters.canWrite" type="button" hidden data-phone-store @click="showInstall()"></button>
         <!-- System row'''),
@@ -268,6 +333,8 @@ def build():
     # A self-signed NAS can serve the HTTPS API even when its socket never
     # supplies a second counter. Reuse Home's visibility-aware polling chain.
     adapt('src/views/Home.vue',
+        ('this.isFileActive = true', '''if (!this.isFileActive) this.$refs.filePanel?.phoneHistory.splice(0)
+            this.isFileActive = true'''),
         ("this.canWrite || !this.canReadModule('system') || this.isDesktop",
          "!this.canReadModule('system') || this.isDesktop"),
         ("this.utilizationPoller = createPoller({ run: () => this.getHardwareInfo(), intervalMs: UTILIZATION_POLL_MS })",
@@ -304,13 +371,19 @@ def build():
             if (!await window.phoneSettings.approve('delete')) throw new Error('Abgebrochen')'''),
         ('emptyTrash() {', '''async emptyTrash() {
             if (!await window.phoneSettings.approve('delete')) throw new Error('Abgebrochen')'''))
+    adapt('src/service/folder.js',
+        ('getFolderSize(path) {', '''getFolderSize(path, signal) {
+        if (signal) return instance.get('/v1/folder/size', { params: { path }, signal, timeout: 0, quiet: true })'''))
     add_component('PhoneBrowser.vue')
+    add_component('PhoneDetails.vue')
     adapt('src/main.js',
         ("app.mount('#app')", "window.phoneSettings.bindStore(store)\n    app.mount('#app')"),
         ("import App from '@/App.vue'", "import App, {customIconConfig} from '@/App.vue'"),
         ("const app = createApp(App)", """const onDevice = location.origin === 'https://android-files.invalid'
 const app = createApp(onDevice ? defineAsyncComponent(() => import('@/components/settings/PhoneBrowser.vue')) : App)
-app.config.globalProperties.$device = onDevice"""),
+app.config.globalProperties.$device = onDevice
+app.config.globalProperties.$storeLabel = label => i18n.global.locale === 'de_de'
+    ? i18n.global.getLocaleMessage('de_de')['Store: ' + label] || label : label"""),
         ("import { createApp }", "import { createApp, defineAsyncComponent }"),
         ("if (import.meta.env.VUE_APP_DEMO === '1') {", """if (onDevice) {
     // No router, API client, socket or server credentials in the local Files panel.
@@ -342,18 +415,27 @@ app.config.globalProperties.$device = onDevice"""),
         ('if (this.hasThumb(this.item))', 'if ((!this.$device || this.item.preview) && this.hasThumb(this.item))'),
         ('const imgUrl = this.getThumbUrl(this.item)', 'const imgUrl = this.$device ? this.item.preview : this.getThumbUrl(this.item)'))
     adapt('src/components/filebrowser/components/FileBreadcrumb.vue',
-        ("name: item == '' ? 'Root' : item", "name: item == '' ? (this.filePanel.device?.root || 'Root') : item"),
+        ("name: item == '' ? 'Root' : item", "name: item == '' ? (this.filePanel.device?.root || this.$t('Root')) : item"),
         ("'$store.state.currentPath': {", """'filePanel.device.root'() {
             this.pathCollection = this.buildPathArray(this.$store.state.currentPath)
         },
         '$store.state.currentPath': {"""))
     adapt('src/components/filebrowser/components/ListView.vue',
+        ('{{ renderSize(item.size) }}', "{{ item.size == null ? '—' : renderSize(item.size) }}"),
         ('<folder-size v-else', '<folder-size v-else-if="!$device"'))
     for component, trigger in [('GlobalActionButton', 'upfolder-btn'), ('EmptyHolder', 'eUpFolderBtn'),
                                ('ContextMenu', 'upfolderBtn')]:
         extra = []
         if component == 'ContextMenu':
             extra = [
+                ('<b-dropdown-item v-if="showSingleEdit" key="file-context2"', '''<b-dropdown-item v-if="showSingleEdit" key="file-details" aria-role="menuitem"
+                            @click="$refs.dropDown.toggle(); filePanel.showProperties(item)">
+                            {{ $t('Details') }}
+                        </b-dropdown-item>
+                        <b-dropdown-item v-if="showSingleEdit" key="file-context2"'''),
+                ("event.target.getAttribute('class').includes('dropdown-menu')", "event.target.classList.contains('dropdown-menu')"),
+                ('this.$refs.dropDown.isActive = true', '''this.$refs.dropDown.isActive = true
+                    this.$nextTick(() => window.phoneSettings.fitFileMenu(this))'''),
                 ('this.downloadFile(downItem)', 'this.filePanel.device ? this.filePanel.downloadFile(downItem) : this.downloadFile(downItem)'),
                 ('showSingleEdit && isWallpaperType', 'showSingleEdit && !filePanel.device && isWallpaperType'),
                 ('this.$store.dispatch(\'SET_SHORTCUT_DATA\', next)', """if (this.filePanel.device) this.filePanel.stars(next)
@@ -367,6 +449,31 @@ app.config.globalProperties.$device = onDevice"""),
                f"window.phoneSettings.assignFolder(document.getElementById('{trigger}'), this.filePanel)"))
     add_component('PhoneLocations.vue')
     adapt('src/components/filebrowser/FilePanel.vue',
+        ("import ChecksumModal from", "import PhoneDetails from '../settings/PhoneDetails.vue'\nimport ChecksumModal from"),
+        ('showChecksumModal(item) {', '''async measureFolder(path, signal) {
+            const { data } = await this.$api.folder.getFolderSize(path, signal)
+            return data?.success == 200 ? data.data : null
+        },
+        showProperties(item) {
+            this.showFileInfo(PhoneDetails, { item, measure: this.measureFolder })
+        },
+        showChecksumModal(item) {
+            this.showFileInfo(ChecksumModal, { item })
+        },
+        showFileInfo(component, props) {'''),
+        ('component: ChecksumModal,', 'component,'),
+        ('props: { item },', 'props,'),
+        ("currentPath: '',", "currentPath: '', phoneHistory: [], folderRead: 0,"),
+        ('getFileList(path) {', '''getFileList(path) {
+            const read = window.phoneSettings.enterFiles(this, 'file', path)'''),
+        ('.getList(path)\n\t\t\t\t.then((res) => {', '''.getList(path)
+                .then((res) => {
+                    if (read !== this.folderRead || this.isUnmounted) return'''),
+        ('.catch((error) => {\n\t\t\t\t\tthis.isLoading = false', '''.catch((error) => {
+                    if (read !== this.folderRead || this.isUnmounted) return
+                    this.isLoading = false'''),
+        *[(f"this.pageType = '{page}'", f"window.phoneSettings.enterFiles(this, '{page}')\n            this.pageType = '{page}'")
+          for page in ('share', 'drop', 'trash')],
         ('<tree-list :auto-load=', '<tree-list v-if="!$device" :auto-load='),
         ('<div v-if="!isAccount" class="mounted-section">','<div class="mounted-section">'),
         ('<mount-action-button>', '<mount-action-button v-if="!isAccount && !$device">'),

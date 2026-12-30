@@ -21,6 +21,11 @@ async function run() {
   assert.equal(fs.readFileSync('_work/variant','utf8').trim(),'main')
   const browser = await chromium.launch({ channel:'chrome',headless:true })
   const errors = []
+  const measured = []
+  const firstFolder = '/DATA'
+  const parent = 'Bilder #1 & Urlaub'
+  const nested = 'Sommer'
+  const fileName = 'Protokoll.txt'
   let logins = 0, authenticated = false, viewer = false, readings = 0
   const access = randomUUID()
   try {
@@ -41,6 +46,19 @@ async function run() {
         const current = await (await fetch(origin+'/v1/users/current')).json()
         current.data.role = 'user'
         return route.fulfill({json:current})
+      }
+      if (rel === 'v1/folder' && request.method()==='GET') {
+        const folder = url.searchParams.get('path')
+        if (!folder?.startsWith(firstFolder)) return route.continue()
+        const entry = (name, size) => ({name, path:(folder==='/'?'':folder)+'/'+name, is_dir:size==null,
+          size:size??0, date:'2026-12-29T12:00:00Z', extensions:null})
+        const content = folder===firstFolder ? [entry(parent),entry(fileName,2147483648)]
+          : folder.endsWith('/'+parent) ? [entry(nested),entry('Leer.txt',0)] : [entry('Ziel.txt',9)]
+        return route.fulfill({json:{success:200,data:{content,total:content.length}}})
+      }
+      if (rel === 'v1/folder/size') {
+        measured.push(url.searchParams.get('path'))
+        return route.fulfill({json:{success:200,data:measured.length===1 ? null : '3221225472'}})
       }
       if (rel === 'v1/sys/weather') {
         return route.fulfill({json:{success:200,data:{
@@ -145,6 +163,8 @@ async function run() {
       await login.locator('input[type=password]').first().press('Enter')
       await page.waitForSelector('[data-phone-tab=appstore]')
       await page.waitForSelector('.phone-arrange')
+      await page.locator('[id="app-Files"]').getByText('Dateien',{exact:true}).waitFor()
+      await page.locator('[id="app-Statistics"]').getByText('Statistik',{exact:true}).waitFor()
       assert.equal(logins,1)
       assert(authenticated)
       const network = page.locator('.card-net, .tiles .tile').filter({hasText:/1\s*MB\/s/}).first()
@@ -181,6 +201,7 @@ async function run() {
       await page.waitForTimeout(600)
       await page.locator('._featured .gap').first().tap()
       await page.waitForSelector('.app-detial .modal-card-head .button')
+      await page.locator('.app-detial').getByText('Produktivität',{exact:true}).first().waitFor()
       await require('./controls.cjs')(page, true)
       await snapshot('details')
       assert(await page.evaluate(()=>window.phoneSettings.back()))
@@ -197,6 +218,60 @@ async function run() {
       assert.equal(await page.locator('.phone-volumes [data-device=phone]').innerText(),'Handyspeicher')
       await page.waitForTimeout(600)
       await snapshot('files')
+      const card = name => page.locator('.grid-card').filter({hasText:name})
+      const visit = async name => card(name).locator('.node-card').tap()
+      const back = async () => assert(await page.evaluate(()=>phoneSettings.back()))
+      const menu = page.locator('.context-menu .dropdown.is-active')
+      const details = page.locator('.phone-details')
+      await card(parent).waitFor()
+      await card(fileName).locator('.node-card').click({button:'right'})
+      await menu.getByText('Prüfsumme (SHA-256)').waitFor()
+      await menu.getByText('Details',{exact:true}).tap()
+      await details.getByText('2 GB',{exact:true}).waitFor()
+      assert.deepEqual(measured,[])
+      await back()
+      await details.waitFor({state:'detached'})
+      await page.setViewportSize({width:320,height:560})
+      await card(parent).locator('.action-btn').tap()
+      await menu.getByText('Zu Favoriten hinzufügen').waitFor()
+      await menu.getByText('Als ZIP komprimieren').waitFor()
+      await page.waitForTimeout(350)
+      const rect = await menu.locator('.dropdown-content').boundingBox()
+      assert(rect.x>=0 && rect.x+rect.width<=321 && rect.y>=0 && rect.y+rect.height<=561,JSON.stringify(rect))
+      await snapshot('file-menu')
+      await menu.getByText('Details',{exact:true}).tap()
+      await details.getByText('Nicht verfügbar').waitFor()
+      await details.getByText('Erneut versuchen').tap()
+      await details.getByText('3 GB',{exact:true}).waitFor()
+      assert.deepEqual(measured,Array(2).fill((firstFolder==='/'?'':firstFolder)+'/'+parent))
+      assert.match(await details.innerText(),/3\.221\.225\.472 Bytes/)
+      await snapshot('folder-details')
+      const close = await details.locator('.close-button').boundingBox()
+      const title = await details.locator('.title').boundingBox()
+      assert(close.x>title.x && Math.abs(close.y-title.y)<35)
+      await back()
+      await details.waitFor({state:'detached'})
+      await page.setViewportSize({width:384,height:777})
+      await visit(parent)
+      await visit(nested)
+      await card('Ziel.txt').waitFor()
+      await card('Ziel.txt').locator('.action-btn').tap()
+      await menu.getByText('Details',{exact:true}).waitFor()
+      await back()
+      await menu.waitFor({state:'hidden'})
+      assert(await card('Ziel.txt').isVisible())
+      await page.evaluate(()=>phoneSettings.files.reload())
+      await back()
+      await card(nested).waitFor()
+      await back()
+      await card(parent).waitFor()
+      await visit(parent)
+      await card(nested).waitFor()
+      await page.tap('.file-panel .modal-close-container div.close-button')
+      await page.waitForSelector('.file-panel .modal-close-container div.close-button',{state:'hidden'})
+      await page.tap('[data-phone-tab=files]')
+      await card(parent).waitFor()
+      console.log('German Files, file and folder sizes, retry, menu bounds and stepwise Back passed')
       assert(await page.evaluate(()=>window.phoneSettings.back()))
       await page.waitForSelector('.file-panel .modal-close-container div.close-button',{state:'hidden'})
       console.log('Isolated login flow, catalogue recovery, details, custom install form and files passed')

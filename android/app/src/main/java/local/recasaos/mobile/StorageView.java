@@ -162,7 +162,7 @@ final class StorageView extends FrameLayout {
             int revision = listing.getInt("revision");
             for (Transfer.Item file : files) {
                 JSONObject row = new JSONObject().put("name",file.name()).put("path",file.path())
-                        .put("is_dir",file.folder()).put("size",Math.max(0,file.bytes()));
+                        .put("is_dir",file.folder()).put("size",file.bytes() < 0 ? JSONObject.NULL : file.bytes());
                 long time = 0;
                 try { time = Long.parseLong(file.modified()); } catch (NumberFormatException ignored) { }
                 row.put("modified",time > 0 && time <= 8640000000000000L ? time : 0);
@@ -174,6 +174,13 @@ final class StorageView extends FrameLayout {
                     .put("ready",volume != null).put("error",error).put("items",rows)
                     .put("free",space[0]).put("total",space[1]).put("count",count).put("moving",moving);
             if (ready) send(listing);
+        } catch (JSONException impossible) { throw new AssertionError(impossible); }
+    }
+
+    void folderSize(int revision, int id, long bytes) {
+        try {
+            send(new JSONObject().put("type","folderSize").put("revision",revision)
+                    .put("id",id).put("bytes",bytes < 0 ? JSONObject.NULL : bytes));
         } catch (JSONException impossible) { throw new AssertionError(impossible); }
     }
 

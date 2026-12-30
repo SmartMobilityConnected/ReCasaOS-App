@@ -7,6 +7,49 @@
   let serial = 0
   let folder
 
+  // The upstream menu estimates a fixed height before knowing which actions
+  // are available. Keep the actual menu inside the screen on both axes.
+  function fitFileMenu(menu) {
+    const list = menu.$el.querySelector('.dropdown-content')
+    if (!list) return
+    list.scrollTop = 0
+    const box = list.getBoundingClientRect()
+    menu.x += Math.max(8 - box.left, Math.min(0, innerWidth - 8 - box.right))
+    menu.y += Math.max(8 - box.top, Math.min(0, innerHeight - 8 - box.bottom))
+  }
+
+  // History belongs to this Files window. A reload or a return to the
+  // entry now at the top must not add another step.
+  function enterFiles(panel, type, path = panel.currentPath) {
+    const history = panel.phoneHistory
+    const last = history[history.length - 1]
+    if (last?.type !== type || last.path !== path) history.push({type, path})
+    return ++panel.folderRead
+  }
+
+  function backInFiles(panel) {
+    const menu = panel.$refs.listview?.$refs.ctxMenu?.$refs.dropDown
+    const input = panel.$el.querySelector('[data-path-input] input, input[data-path-input]')
+    if (menu?.isActive) menu.isActive = false
+    else if (panel.isMobile && panel.isSideBarOpen) panel.isSideBarOpen = false
+    else if (panel.isShowDetial) panel.$refs.previewPanel.close()
+    else if (input) input.blur()
+    else if (panel.selectedArray.length) panel.clearSelection()
+    else if (panel.search) panel.clearSearch()
+    else if (panel.device) panel.deviceCommand('up')
+    else {
+      const history = panel.phoneHistory
+      if (history.length < 2) return false
+      history.pop()
+      const previous = history[history.length - 1]
+      if (previous.type === 'share') panel.showSharedList()
+      else if (previous.type === 'drop') panel.showDropPage()
+      else if (previous.type === 'trash') panel.showTrash()
+      else panel.getFileList(previous.path)
+    }
+    return true
+  }
+
   // Keep the dashboard's uploader and conflict handling. Android supplies only
   // selected documents, with relative names acknowledged before the change event.
   function assignFolder(node, panel) {
@@ -101,5 +144,5 @@
       event.stopImmediatePropagation()
     }
   }, true)
-  Object.assign(phone, {saveFile, transfer, assignFolder, directory})
+  Object.assign(phone, {saveFile, transfer, assignFolder, directory, fitFileMenu, enterFiles, backInFiles})
 })()

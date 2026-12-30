@@ -23,10 +23,12 @@ async function run(){
     const headers=file==='index.html'?{'Content-Security-Policy':"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"}:{}
     return r.fulfill({path:abs,headers})
  })
- const attach=()=>page.evaluate(()=>{
+ const attach=(lang='de_de')=>page.evaluate(lang=>{
     const pair=new MessageChannel(),port=pair.port2
     window.commands=[]
     const send=data=>port.postMessage(JSON.stringify(data))
+    window.backInStorage=()=>send({type:'back'})
+    window.replySize=(req,bytes)=>send({type:'folderSize',revision:req.revision,id:req.id,bytes})
     const drives=[{id:'phone',label:'Handyspeicher'},{id:'sd',label:'SD-Karte',removable:true}]
     let id='phone',rev=0,folder='/'
     const show=()=>{
@@ -37,13 +39,14 @@ async function run(){
     port.onmessage=({data})=>{
        const req=JSON.parse(data)
        window.commands.push(req)
-       if(req.action==='init')send({type:'init',lang:'de_de',light:false})
+       if(req.action==='init')send({type:'init',lang,light:false})
        if(req.action==='ready'||req.action==='reload')show()
        if(req.action==='disk'){id=req.id;folder='/';show()}
        if(req.action==='open'){folder=req.path;show()}
+       if(req.action==='up'){folder='/';show()}
     }
     window.postMessage('local-volumes',location.origin,[pair.port1])
- })
+ },lang)
  const snap=name=>page.screenshot({path:'_work/shots/b4-'+name+'.png'})
  try{
    await page.goto(origin)
@@ -61,6 +64,42 @@ async function run(){
    }
    assert.equal((await titles())[0],'Documents')
    await snap('phone')
+   const details=page.locator('.phone-details')
+   const menu=page.locator('.context-menu .dropdown.is-active')
+   const size=details.locator('[role=status]')
+   const back=async()=>{
+     await page.evaluate(()=>backInStorage())
+     await details.waitFor({state:'detached'})
+   }
+   const properties=async row=>{
+     await row.locator('.action-btn').tap()
+     await menu.getByText('Details',{exact:true}).tap()
+     await details.waitFor()
+   }
+   assert(await page.evaluate(()=>!commands.some(c=>c.action==='folderSize')))
+   await tiles.first().locator('.node-card').click({button:'right'})
+   await menu.getByText('Zu Favoriten hinzufügen',{exact:true}).waitFor()
+   await menu.getByText('Details',{exact:true}).tap()
+   await size.getByText('Wird berechnet …').waitFor()
+   await page.waitForFunction(()=>commands.some(c=>c.action==='folderSize'&&c.path==='/Documents'))
+   await back()
+   await page.waitForFunction(()=>commands.some(c=>c.action==='cancelSize'))
+   await properties(tiles.filter({hasText:'Downloads'}))
+   await page.waitForFunction(()=>commands.some(c=>c.action==='folderSize'&&c.path==='/Downloads'))
+   await page.evaluate(()=>{
+     const [first,second]=commands.filter(c=>c.action==='folderSize')
+     replySize(first,800)
+     replySize(second,1572864)
+   })
+   await size.getByText('1,5 MB',{exact:true}).waitFor()
+   assert.match(await size.innerText(),/1\.572\.864 Bytes/)
+   await snap('folder-details')
+   await back()
+   await properties(tiles.filter({hasText:'Plan.txt'}))
+   await size.getByText('180 Bytes',{exact:true}).waitFor()
+   assert.equal(await page.evaluate(()=>commands.filter(c=>c.action==='folderSize').length),2)
+   await back()
+   assert(await page.evaluate(()=>!commands.some(c=>['view','up','open'].includes(c.action))))
    await buttons.nth(0).tap()
    assert.equal(await tiles.count(),10)
    await buttons.nth(0).tap()
@@ -83,6 +122,15 @@ async function run(){
    await page.locator('[aria-label="Dateimenü"]').tap()
    await page.locator('.phone-volumes [data-device=sd]').tap()
    await page.waitForSelector('[data-device=sd][aria-current]')
+   await properties(page.locator('.tbody .tr').filter({hasText:'Documents'}))
+   await page.waitForFunction(()=>commands.filter(c=>c.action==='folderSize').length===3)
+   await page.evaluate(()=>replySize(commands.filter(c=>c.action==='folderSize').at(-1),0))
+   await size.getByText('0 Bytes',{exact:true}).waitFor()
+   await back()
+   await page.locator('.tbody .tr').filter({hasText:'Documents'}).tap()
+   await page.waitForSelector('.tbody .tr:has-text("Notes.txt")')
+   await back()
+   await page.waitForSelector('.tbody .tr:has-text("Documents")')
    await page.locator('.tbody .tr').filter({hasText:'Documents'}).tap()
    await page.waitForSelector('.tbody .tr:has-text("Notes.txt")')
    await page.locator('.tool-bar .b-checkbox').tap()
@@ -104,10 +152,13 @@ async function run(){
      await page.waitForTimeout(220)
      assert(await buttons.evaluateAll(els=>els.every(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})))
    }
+   await page.setViewportSize({width:384,height:777})
    await page.reload()
-   await attach()
+   await attach('en_us')
    await page.waitForSelector('.grid-card')
    assert.equal(await tiles.count(),9)
+   await tiles.first().locator('.action-btn').tap()
+   await menu.getByText('Add to Starred',{exact:true}).waitFor()
    assert.deepEqual(errors,[])
    assert.deepEqual(leaks,[])
    console.log('Offline original FilePanel passed. Dotfiles, sort, both views, devices, open, selection, clipboard, menu, persistence and isolation.')

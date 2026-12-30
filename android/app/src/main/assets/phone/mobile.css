@@ -198,3 +198,8 @@ html[data-phone-cert-blocked] #phone-offline div:last-child { flex-wrap:wrap; ga
 .phone-nav label { flex:1; text-align:left }
 .phone-nav button { background:transparent; color:inherit; border:0; font-size:1.2rem; width:42px; height:42px }
 .phone-nav button:disabled { opacity:.22 }
+html body .file-panel .context-menu .dropdown-content {
+  max-height: calc(100vh - 16px);
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+}

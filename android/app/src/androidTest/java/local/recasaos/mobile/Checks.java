@@ -274,10 +274,16 @@ public final class Checks extends Instrumentation {
         String root = "/ReCasaTest-"+UUID.randomUUID().toString().substring(0,8);
         phone.folder(root);
         phone.folder(root+"/Fotos");
+        phone.put(root+"/Fotos/.bytes",new java.io.ByteArrayInputStream(new byte[1536]),1536);
         phone.put(root+"/.hidden",new java.io.ByteArrayInputStream(new byte[0]),0);
         phone.put(root+"/A.txt",new java.io.ByteArrayInputStream(new byte[0]),0);
         evaluate("document.querySelector('[data-phone-tab=files]').click()");
         expect("document.querySelector('[data-device=phone]')","NAS tab loaded");
+        expect("window.phoneSettings.files.currentPath && !window.phoneSettings.files.isLoading","NAS folder ready");
+        evaluate("window.testRoot=phoneSettings.files.currentPath;phoneSettings.files.getFileList(testRoot+'/Documents')");
+        expect("phoneSettings.files.currentPath===testRoot+'/Documents'","second NAS folder");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        expect("phoneSettings.files.currentPath===testRoot && phoneSettings.files.$el.getClientRects().length","Back stays in Files");
         evaluate("document.querySelector('[data-device=phone]').click()");
         expect("location.origin==='https://android-files.invalid'", "offline origin");
         step("Lokale Dateien laden");
@@ -286,6 +292,16 @@ public final class Checks extends Instrumentation {
         step("Geräteordner, Ansicht und Zwischenablage prüfen");
         evaluate("Array.from(document.querySelectorAll('.node-card')).find(x=>x.textContent.includes('"+root.substring(1)+"')).click()");
         expect("document.querySelectorAll('.grid-card').length===2 && document.body.innerText.includes('A.txt')", "hidden by default");
+        evaluate("Array.from(document.querySelectorAll('.grid-card')).find(x=>x.textContent.includes('Fotos')).querySelector('.action-btn').click()");
+        expect("document.querySelector('.context-menu .is-active')?.innerText.includes('Details')","Details in local menu");
+        evaluate("Array.from(document.querySelectorAll('.context-menu .dropdown-item')).find(x=>x.innerText.trim()==='Details').click()");
+        expect("document.querySelector('.phone-details')?.innerText.includes('1.536 Bytes')","native folder size with hidden file");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        expect("!document.querySelector('.phone-details') && document.body.innerText.includes('A.txt')","Back closes Details");
+        evaluate("Array.from(document.querySelectorAll('.node-card')).find(x=>x.textContent.includes('Fotos')).click()");
+        expect("document.querySelectorAll('.grid-card').length===0 && document.body.innerText.includes('Fotos')","open subfolder");
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        expect("document.querySelectorAll('.grid-card').length===2 && document.body.innerText.includes('A.txt')","Back to local folder");
         String button = "document.querySelectorAll('.view-btns p[role=button]')";
         evaluate(button+"[0].click()");
         expect("document.querySelectorAll('.grid-card').length===3 && document.body.innerText.includes('.hidden')", "show hidden");
@@ -298,6 +314,7 @@ public final class Checks extends Instrumentation {
         evaluate("document.querySelector('.phone-volumes button').click()");
         expect("location.origin==='http://127.0.0.1:39147' && document.querySelector('.phone-paste .button')","NAS paste");
         check("false".equals(evaluate("document.body.innerText.includes('"+root.substring(1)+"')")), "local names isolated");
+        for (Transfer.Item file : phone.children(root+"/Fotos")) phone.remove(file);
         for (Transfer.Item file : phone.children(root)) phone.remove(file);
         phone.remove(Transfer.index(phone.children("/")).get(root));
     }

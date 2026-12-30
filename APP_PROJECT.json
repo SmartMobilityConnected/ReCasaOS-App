@@ -1,6 +1,6 @@
 {
-  "version": "1.0.1-beta.5",
-  "version_code": 6,
+  "version": "1.0.1-beta.6",
+  "version_code": 7,
   "application_id": "local.recasaos.mobile.beta",
   "channel": "beta",
   "repository": "SmartMobilityConnected/ReCasaOS-App",

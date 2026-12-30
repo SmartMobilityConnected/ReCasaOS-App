@@ -12,6 +12,7 @@ export default {
     return {
       ...FilePanel.data.call(this),
       currentPath: '/', rootPath: '/', device:{drives:[],root:'',revision:0},
+      sizeSerial: 0, sizeRequest: null,
       uploaderInstance:{
         assignBrowse(node, folder) {
           if (!node || node.dataset.picker) return
@@ -44,17 +45,42 @@ export default {
     deviceCommand(action, extra={}) {
       window.phoneDisk.postMessage(JSON.stringify({action,revision:this.device.revision,...extra}))
     },
+    measureFolder(path, signal) {
+      return new Promise(resolve => {
+        const id = ++this.sizeSerial
+        const cancel = () => {
+          this.deviceCommand('cancelSize', {id})
+          finish(null)
+        }
+        const finish = bytes => {
+          signal.removeEventListener('abort', cancel)
+          this.sizeRequest = null
+          resolve(bytes)
+        }
+        signal.addEventListener('abort', cancel)
+        this.sizeRequest = {id, finish}
+        this.deviceCommand('folderSize', {path, id})
+      })
+    },
     receiveDevice(data) {
       if (data.type === 'back') {
+        const details = document.querySelector('.phone-details .close-button')
         const menu = document.querySelector('.dropdown.is-active .dropdown-trigger')
-        if (this.isSideBarOpen) this.isSideBarOpen = false
+        if (details) details.click()
         else if (menu) menu.click()
-        else if (document.querySelector('[data-path-edit]') && document.activeElement?.tagName === 'INPUT') document.activeElement.blur()
-        else if (this.selectedArray.length) this.clearSelection()
-        else this.deviceCommand('up')
+        else window.phoneSettings.backInFiles(this)
+        return
+      }
+      if (data.type === 'folderSize') {
+        if (data.revision === this.device.revision && this.sizeRequest?.id === data.id)
+          this.sizeRequest.finish(data.bytes)
         return
       }
       if (data.type !== 'listing') return
+      if (data.revision !== this.device.revision) {
+        this.sizeRequest?.finish(null)
+        document.querySelector('.phone-details .close-button')?.click()
+      }
       const changed = this.currentPath !== data.path || this.device.id !== data.id
       this.clearSelection()
       this.device = data

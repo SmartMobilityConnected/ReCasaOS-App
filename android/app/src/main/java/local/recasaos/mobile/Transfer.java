@@ -35,6 +35,9 @@ final class Transfer {
         String id();
         List<Item> children(String path) throws IOException;
         default List<Item> completeDirectory(String path) throws IOException { return children(path); }
+        default long folderSize(String path, AtomicBoolean stop) throws IOException {
+            return Transfer.folderSize(path, stop, this::completeDirectory);
+        }
         InputStream read(String path) throws IOException;
         void folder(String path) throws IOException;
         void put(String path, InputStream from, long length) throws IOException;
@@ -157,6 +160,30 @@ final class Transfer {
         for (Item value : list)
             if (map.put(value.path(), value) != null) throw new Transfer.Failure("Ein Name ist doppelt vorhanden.");
         return map;
+    }
+
+    interface DirectoryReader { List<Item> list(String path) throws IOException; }
+
+    // Sum logical file lengths, including hidden files. Never read payloads
+    // or return a partial total when metadata is missing.
+    static long folderSize(String root, AtomicBoolean stop, DirectoryReader reader) throws IOException {
+        ArrayDeque<String> folders = new ArrayDeque<>();
+        folders.push(path(root));
+        long bytes = 0;
+        while (!folders.isEmpty()) {
+            check(stop);
+            String folder = folders.pop();
+            for (Item item : reader.list(folder)) {
+                check(stop);
+                if (!child(folder, item.name()).equals(item.path())) throw new IOException();
+                if (item.folder()) folders.push(item.path());
+                else {
+                    if (item.bytes() < 0 || item.bytes() > Long.MAX_VALUE - bytes) throw new IOException();
+                    bytes += item.bytes();
+                }
+            }
+        }
+        return bytes;
     }
 
     private void plan(List<String> selection, String target, boolean move) throws IOException {

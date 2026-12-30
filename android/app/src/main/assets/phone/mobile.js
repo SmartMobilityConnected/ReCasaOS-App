@@ -123,6 +123,9 @@
     }
     const detail = first('.app-sidebar .app-detial .modal-card-head .button', modal || document)
     if (detail) { detail.click(); return true }
+    const files = window.phoneSettings.files
+    if (files?.$el && visible(files.$el) && (!modal || modal.contains(files.$el))
+        && window.phoneSettings.backInFiles(files)) return true
     if (modal) {
       const close = first('.phone-panel-close, .modal-card-head span.icon.close-button, .modal-card-head button.close-button:not(.ml-2,.docs-button), .modal-card-head button.delete, button.modal-close, .modal-close-container div.close-button', modal)
       if (close) close.click()

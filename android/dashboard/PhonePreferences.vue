@@ -28,8 +28,8 @@
         <div v-for="(key,index) in navList" :key="key" class="phone-line phone-nav">
           <label><input type="checkbox" :checked="nav.includes(key)" :disabled="saving || key==='settings'"
             @change="toggleTab(key)"> {{ navNames[key] }}</label>
-          <button type="button" aria-label="Nach oben" :disabled="saving || !index || !nav.includes(key)" @click="shift(index,-1)">↑</button>
-          <button type="button" aria-label="Nach unten" :disabled="saving || index>=nav.length-1" @click="shift(index,1)">↓</button>
+          <button type="button" aria-label="Nach links" :disabled="saving || !index || !nav.includes(key)" @click="shift(index,-1)">←</button>
+          <button type="button" aria-label="Nach rechts" :disabled="saving || index>=nav.length-1" @click="shift(index,1)">→</button>
         </div>
         <button type="button" class="button is-small is-rounded" @click="changeLayout({tabs:Object.keys(navNames),shortcut:true})">Zurücksetzen</button>
       </div>

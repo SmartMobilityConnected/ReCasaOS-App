@@ -30,11 +30,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** The clipboard and all local path selection live here, outside the WebView.
  * A request from a dashboard can open a chooser or a confirmation, never read
@@ -60,6 +62,10 @@ final class StorageDesk {
     private Transfer.Volume place;
     private String current = "/", server;
     private int revision;
+    private record Location(String id, String key, String path) {}
+    private final ArrayDeque<Location> history = new ArrayDeque<>();
+    private record Measurement(int id, AtomicBoolean stop) {}
+    private Measurement measurement;
     private Runnable afterUnlock;
     private java.util.Map<String,Transfer.Item> listed = Collections.emptyMap();
     private boolean closed, active, light, fullAccess;
@@ -97,6 +103,7 @@ final class StorageDesk {
             // Folder grants use paths relative to that folder. Full storage
             // uses a different root. Never interpret a pending path under both.
             fullAccess = Devices.full();
+            history.clear();
             current = "/";
             if (clip != null && !clip.remote()) {
                 clip = null;
@@ -114,6 +121,7 @@ final class StorageDesk {
     }
 
     void pause() {
+        cancelSize();
         active = false;
         if (popup != null) { popup.dismiss(); popup = null; }
     }
@@ -191,6 +199,7 @@ final class StorageDesk {
         if (!active || screen == null) return;
         Devices.Drive next = devices.get(id);
         if (next == null) { toast("Speicher nicht verfügbar."); return; }
+        if (drive != null && (!drive.id().equals(id) || !current.equals("/"))) rememberLocation();
         drive = next;
         current = "/";
         reload();
@@ -198,12 +207,31 @@ final class StorageDesk {
 
     public void open(String path) {
         if (screen == null) return;
+        if (!path.equals(current)) rememberLocation();
         current = path;
         reload();
     }
 
+    private void rememberLocation() {
+        history.push(new Location(drive.id(),Devices.key(drive),current));
+    }
+
+    private void previousLocation() {
+        while (!history.isEmpty()) {
+            Location previous = history.pop();
+            Devices.Drive available = devices.get(previous.id());
+            if (available == null || !previous.key().equals(Devices.key(available))) continue;
+            drive = available;
+            current = previous.path();
+            reload();
+            return;
+        }
+        nas();
+    }
+
     public void reload() {
         if (screen == null || !active || drive == null) return;
+        cancelSize();
         int checked = ++revision;
         Devices.Drive selected = drive;
         String path = current;
@@ -233,6 +261,8 @@ final class StorageDesk {
 
     public void nas() {
         if (screen == null) return;
+        cancelSize();
+        history.clear();
         ++revision;
         root.removeView(screen);
         screen.dispose();
@@ -275,6 +305,7 @@ final class StorageDesk {
                 if (index == 0) choose(false);
                 else if (index == options.length-1) {
                     devices.forget(drive);
+                    history.clear();
                     current = "/";
                     clear();
                 } else choose(true);
@@ -293,6 +324,7 @@ final class StorageDesk {
         if (code == Activity.RESULT_OK && data != null && drive != null) {
             try {
                 devices.remember(drive,data);
+                history.clear();
                 if (clip != null && clip.origin().id().equals(Devices.key(drive))) clip = null;
                 current = "/";
             } catch (IOException e) { toast(e.getMessage()); }
@@ -327,7 +359,10 @@ final class StorageDesk {
                 return;
             case "disk": disk(command.getString("id")); return;
             case "open": open(Transfer.path(command.getString("path"))); return;
-            case "up": if (current.equals("/")) nas(); else open(Transfer.parent(current)); return;
+            case "up": previousLocation(); return;
+            case "cancelSize":
+                if (measurement != null && measurement.id() == command.getInt("id")) cancelSize();
+                return;
             case "manager": TransferService.show(host); return;
             case "reload": reload(); return;
             case "access": access(); return;
@@ -379,6 +414,9 @@ final class StorageDesk {
         if (selection.isEmpty()) return;
         Transfer.Item first = selection.get(0);
         switch (action) {
+            case "folderSize":
+                if (first.folder() && selection.size() == 1) measureFolder(sender,disk,first.path(),command.getInt("id"));
+                break;
             case "rename": nameDialog(action,first); break;
             case "move": case "copy": copy(paths,"move".equals(action)); break;
             case "export": pick(action,paths); break;
@@ -636,6 +674,29 @@ final class StorageDesk {
         clip = null;
         page = null;
         port = null;
+    }
+
+    private void cancelSize() {
+        if (measurement != null) measurement.stop().set(true);
+        measurement = null;
+    }
+
+    private void measureFolder(StorageView sender, Transfer.Volume disk, String path, int id) {
+        cancelSize();
+        int request = revision;
+        Measurement scan = new Measurement(id,new AtomicBoolean());
+        measurement = scan;
+        worker.execute(() -> {
+            long total;
+            try { total = disk.folderSize(path,scan.stop()); }
+            catch (IOException | RuntimeException unavailable) { total = -1; }
+            long bytes = total;
+            ui.post(() -> {
+                if (measurement != scan || screen != sender || revision != request || !active) return;
+                measurement = null;
+                sender.folderSize(request,id,bytes);
+            });
+        });
     }
 
     void close() {
