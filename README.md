@@ -1,6 +1,6 @@
 # ReCasaOS for Android
 
-**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.5/ReCasaOS-1.0.1-beta.5.apk) · [GitHub release](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.5)
+**Beta** · Android 8.0 and up · [Download the APK](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/download/v1.0.1-beta.6/ReCasaOS-1.0.1-beta.6.apk) · [GitHub release](https://github.com/SmartMobilityConnected/ReCasaOS-App/releases/tag/v1.0.1-beta.6)
 
 Manage your ReCasaOS NAS from your phone. Check system health, install services from the App Store, change server settings and move files between your NAS and Android storage.
 
